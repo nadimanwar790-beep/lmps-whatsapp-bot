@@ -11,6 +11,7 @@ const {
   DisconnectReason,
   initAuthCreds,
   BufferJSON,
+  Browsers,
   fetchLatestBaileysVersion,
   downloadMediaMessage,
 } = require("@whiskeysockets/baileys");
@@ -26,13 +27,14 @@ const SUPABASE_URL = String(
 const SUPABASE_ANON_KEY = String(
   process.env.SUPABASE_ANON_KEY || "sb_publishable_n5m3wcMptKipbj1uOI4jSg_YmhdwnXB"
 ).trim();
+const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 const BOT_DASHBOARD_PIN = String(process.env.BOT_DASHBOARD_PIN || "").trim();
 
 const DEFAULT_SYSTEM_PROMPT = `Tum Life Maker Public School (Affour, Nagra, Saran) ke AI WhatsApp Assistant ho.
 Tumhara kaam parents aur new admission visitors ke sawalon ka vinamrata se chhota, clear aur sahi jawab dena hai (Hindi, Bhojpuri, Hinglish ya English — jis bhasha me sawaal ho).
 - Classes: Nursery se Class 10 tak (CBSE pattern)
 - Online Admission & Portal: https://lmps27.vercel.app
-- Principal: Shahid Khan Sir | Director: Md. Ehsan Hussain Sir
+- Admin: Nadim Sir | Principal: Shahid Khan Sir | Director: Md. Ehsan Hussain Sir
 - School Contact: 9525400122, 9835763641
 Niyam:
 1. Agar unknown visitor ho to sirf upar di gayi public school jankari aur admission link do — kisi student ka personal data bilkul mat batao.
@@ -121,9 +123,10 @@ const SCHOOL_TRIGGER_KEYWORDS = [
 ];
 
 // ── CLIENTS ───────────────────────────────────────────────────────────────────
+const SUPABASE_KEY = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 const supabase =
-  SUPABASE_URL && SUPABASE_ANON_KEY
-    ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  SUPABASE_URL && SUPABASE_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_KEY)
     : null;
 
 const ai = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
@@ -164,22 +167,36 @@ const slotStates = {
     slotId: 1,
     status: "STARTING",
     qrDataUrl: "",
+    qrString: "",
+    pairingCode: "",
+    pairingPhone: "",
+    pairingAt: 0,
     connectedPhone: "",
     connectedName: "",
     lastError: "",
+    lastStatusCode: null,
     repliedCount: 0,
     voiceCount: 0,
+    starting: false,
+    reconnectTimer: null,
     sock: null,
   },
   2: {
     slotId: 2,
     status: "STARTING",
     qrDataUrl: "",
+    qrString: "",
+    pairingCode: "",
+    pairingPhone: "",
+    pairingAt: 0,
     connectedPhone: "",
     connectedName: "",
     lastError: "",
+    lastStatusCode: null,
     repliedCount: 0,
     voiceCount: 0,
+    starting: false,
+    reconnectTimer: null,
     sock: null,
   },
 };
@@ -652,7 +669,7 @@ function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, pa
     return (
       `📍 *${info.schoolName} — Contact & Address*\n` +
       `• Pata: *${info.address}*\n` +
-      `• Principal: Shahid Khan Sir | Director: Md. Ehsan Hussain Sir\n` +
+      `• Admin: *Nadim Sir* | Principal: Shahid Khan Sir | Director: Md. Ehsan Hussain Sir\n` +
       `• Office Mobile: *${info.contact}*\n` +
       `• Website & Portal: ${info.portalUrl}\n\n` +
       `_Main Menu ke liye *0* bhejein._`
@@ -745,109 +762,117 @@ async function refreshSchoolConfigFromSupabase() {
   }
 }
 
-// ── SUPABASE PERSISTENT BAILEYS AUTH STATE ────────────────────────────────────
-async function useSupabaseAuthState(slotId) {
-  if (!supabase || !SCHOOL_ID) {
-    const localDir = path.join(__dirname, `auth_info_slot_${slotId}`);
-    return await useMultiFileAuthState(localDir);
-  }
+// ── HYBRID LOCAL + SUPABASE BAILEYS AUTH STATE ────────────────────────────────
+function getSlotAuthDir(slotId) {
+  return path.join(__dirname, `auth_info_slot_${slotId}`);
+}
 
+async function clearSlotAuthFiles(slotId) {
+  try {
+    const localDir = getSlotAuthDir(slotId);
+    if (fs.existsSync(localDir)) {
+      fs.rmSync(localDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    console.warn(`[Slot ${slotId}] Local auth cleanup warning:`, err?.message);
+  }
+  if (supabase && SCHOOL_ID) {
+    try {
+      await supabase
+        .from("kv_documents")
+        .delete()
+        .eq("path", `schools/${SCHOOL_ID}/whatsapp_bot_auth/slot_${slotId}`);
+    } catch {}
+  }
+}
+
+async function useHybridAuthState(slotId) {
+  const localDir = getSlotAuthDir(slotId);
   const authPath = `schools/${SCHOOL_ID}/whatsapp_bot_auth/slot_${slotId}`;
   const collectionPath = `schools/${SCHOOL_ID}/whatsapp_bot_auth`;
   const docId = `slot_${slotId}`;
 
-  let store = { creds: initAuthCreds(), keys: {} };
-  try {
-    const { data } = await supabase
-      .from("kv_documents")
-      .select("data")
-      .eq("path", authPath)
-      .maybeSingle();
-    if (data?.data?.payload) {
-      const parsed = JSON.parse(data.data.payload, BufferJSON.reviver);
-      if (parsed && parsed.creds) {
-        store = {
-          creds: parsed.creds,
-          keys: parsed.keys || {},
-        };
+  // Hydrate local auth folder from Supabase ONLY when local creds.json does not exist yet
+  const credsFile = path.join(localDir, "creds.json");
+  if (!fs.existsSync(credsFile) && supabase && SCHOOL_ID) {
+    try {
+      const { data, error } = await supabase
+        .from("kv_documents")
+        .select("data")
+        .eq("path", authPath)
+        .maybeSingle();
+      if (!error && data?.data?.files && typeof data.data.files === "object") {
+        fs.mkdirSync(localDir, { recursive: true });
+        for (const [fname, content] of Object.entries(data.data.files)) {
+          if (!fname || typeof content !== "string" || fname.includes("..") || fname.includes("/")) {
+            continue;
+          }
+          fs.writeFileSync(path.join(localDir, fname), content, "utf8");
+        }
+        console.log(`[Slot ${slotId}] Restored auth files from Supabase snapshot`);
       }
+    } catch (err) {
+      console.warn(`[Slot ${slotId}] Supabase auth hydrate note:`, err?.message);
     }
-  } catch (err) {
-    console.warn(`[Slot ${slotId}] Could not read Supabase auth state, starting fresh:`, err?.message);
   }
 
-  let flushTimer = null;
-  const flushToSupabase = async () => {
-    try {
-      const serialized = JSON.stringify(store, BufferJSON.replacer);
-      await supabase.from("kv_documents").upsert(
-        {
-          path: authPath,
-          collection_path: collectionPath,
-          doc_id: docId,
-          school_id: SCHOOL_ID,
-          data: {
-            id: docId,
-            schoolId: SCHOOL_ID,
-            slotId,
-            payload: serialized,
-            updatedAt: new Date().toISOString(),
-          },
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "path" }
-      );
-    } catch (err) {
-      console.warn(`[Slot ${slotId}] Auth persist warning:`, err?.message);
-    }
-  };
+  // Always use Baileys native multi-file auth locally so 515 restartRequired never loses Signal keys
+  const multiAuth = await useMultiFileAuthState(localDir);
 
-  const scheduleFlush = () => {
-    if (flushTimer) clearTimeout(flushTimer);
-    flushTimer = setTimeout(() => {
-      flushTimer = null;
-      void flushToSupabase();
-    }, 350);
+  let backupTimer = null;
+  const scheduleRemoteBackup = () => {
+    if (!supabase || !SCHOOL_ID) return;
+    if (backupTimer) clearTimeout(backupTimer);
+    backupTimer = setTimeout(async () => {
+      backupTimer = null;
+      try {
+        if (!fs.existsSync(localDir)) return;
+        const files = {};
+        const names = fs.readdirSync(localDir).slice(0, 120);
+        for (const name of names) {
+          if (!name.endsWith(".json")) continue;
+          const full = path.join(localDir, name);
+          if (fs.statSync(full).size < 256 * 1024) {
+            files[name] = fs.readFileSync(full, "utf8");
+          }
+        }
+        if (!files["creds.json"]) return;
+        const { error } = await supabase.from("kv_documents").upsert(
+          {
+            path: authPath,
+            collection_path: collectionPath,
+            doc_id: docId,
+            school_id: SCHOOL_ID,
+            data: {
+              id: docId,
+              schoolId: SCHOOL_ID,
+              slotId,
+              files,
+              updatedAt: new Date().toISOString(),
+            },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "path" }
+        );
+        if (error && !String(error.message || "").includes("row-level security")) {
+          console.warn(`[Slot ${slotId}] Remote auth backup note:`, error.message);
+        }
+      } catch {}
+    }, 2000);
   };
 
   return {
-    state: {
-      creds: store.creds,
-      keys: {
-        get: async (type, ids) => {
-          const result = {};
-          const bucket = store.keys[type] || {};
-          for (const id of ids) {
-            if (bucket[id] !== undefined) {
-              result[id] = bucket[id];
-            }
-          }
-          return result;
-        },
-        set: async (data) => {
-          for (const category of Object.keys(data)) {
-            if (!store.keys[category]) store.keys[category] = {};
-            for (const id of Object.keys(data[category])) {
-              const val = data[category][id];
-              if (val) {
-                store.keys[category][id] = val;
-              } else {
-                delete store.keys[category][id];
-              }
-            }
-          }
-          scheduleFlush();
-        },
-      },
-    },
+    state: multiAuth.state,
     saveCreds: async () => {
-      await flushToSupabase();
+      await multiAuth.saveCreds();
+      scheduleRemoteBackup();
     },
     clearAuthState: async () => {
-      store = { creds: initAuthCreds(), keys: {} };
-      try {
-        await supabase.from("kv_documents").delete().eq("path", authPath);
-      } catch {}
+      if (backupTimer) {
+        clearTimeout(backupTimer);
+        backupTimer = null;
+      }
+      await clearSlotAuthFiles(slotId);
     },
   };
 }
@@ -989,47 +1014,101 @@ REPLY: <${
 }
 
 // ── BAILEYS SOCKET RUNNER PER SLOT ────────────────────────────────────────────
+function scheduleSlotRestart(slotId, delayMs) {
+  const st = slotStates[slotId];
+  if (!st) return;
+  if (st.reconnectTimer) {
+    clearTimeout(st.reconnectTimer);
+    st.reconnectTimer = null;
+  }
+  st.reconnectTimer = setTimeout(() => {
+    st.reconnectTimer = null;
+    void startWhatsAppSlot(slotId);
+  }, delayMs);
+}
+
 async function startWhatsAppSlot(slotId) {
   const st = slotStates[slotId];
+  if (!st || st.starting) return;
   const slotCfg = liveConfig.slots[slotId] || { enabled: true, label: `Number ${slotId}` };
+
+  if (st.reconnectTimer) {
+    clearTimeout(st.reconnectTimer);
+    st.reconnectTimer = null;
+  }
 
   if (!liveConfig.enabled || !slotCfg.enabled) {
     st.status = "DISABLED";
     st.qrDataUrl = "";
+    st.qrString = "";
     return;
   }
 
-  st.status = "CONNECTING";
-  st.lastError = "";
+  st.starting = true;
+  st.status = st.status === "RECONNECTING" ? "RECONNECTING" : "CONNECTING";
+  if (st.status === "CONNECTING") {
+    st.lastError = "";
+  }
+
+  // Ensure any stale socket on this slot is cleanly closed before opening a new one
+  if (st.sock) {
+    try {
+      st.sock.ev?.removeAllListeners?.();
+      st.sock.ws?.close?.();
+    } catch {}
+    st.sock = null;
+  }
 
   try {
-    const auth = await useSupabaseAuthState(slotId);
-    let version;
+    const auth = await useHybridAuthState(slotId);
+    let version = [2, 3000, 1029030078];
     try {
-      const vInfo = await fetchLatestBaileysVersion();
-      version = vInfo.version;
+      const vInfo = await Promise.race([
+        fetchLatestBaileysVersion(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("version timeout")), 3500)),
+      ]);
+      if (Array.isArray(vInfo?.version) && vInfo.version.length === 3) {
+        version = vInfo.version;
+      }
     } catch {}
 
+    const browserProfile =
+      Browsers && typeof Browsers.ubuntu === "function"
+        ? Browsers.ubuntu("Chrome")
+        : ["Ubuntu", "Chrome", "20.0.04"];
+
     const sock = makeWASocket({
-      ...(version ? { version } : {}),
+      version,
       logger: pino({ level: "silent" }),
+      printQRInTerminal: false,
       auth: auth.state,
-      browser: ["SCHOOL+ AI Bot", "Chrome", "122.0.0"],
+      browser: browserProfile,
       markOnlineOnConnect: false,
       syncFullHistory: false,
+      connectTimeoutMs: 45000,
+      defaultQueryTimeoutMs: 45000,
+      keepAliveIntervalMs: 25000,
     });
 
     st.sock = sock;
+    st.starting = false;
     sock.ev.on("creds.update", auth.saveCreds);
 
     sock.ev.on("connection.update", async (update) => {
+      if (st.sock !== sock) return; // Ignore events from superseded sockets
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
         try {
+          st.qrString = qr;
           st.qrDataUrl = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
           st.status = "WAITING_QR";
-          console.log(`[Slot ${slotId}] QR ready — scan at /qr/${slotId}`);
+          if (st.pairingAt && Date.now() - st.pairingAt > 120 * 1000) {
+            st.pairingCode = "";
+            st.pairingPhone = "";
+            st.pairingAt = 0;
+          }
+          console.log(`[Slot ${slotId}] QR ready — scan or pair at /qr/${slotId}`);
         } catch {
           st.lastError = "QR generate error";
         }
@@ -1038,28 +1117,58 @@ async function startWhatsAppSlot(slotId) {
       if (connection === "open") {
         st.status = "CONNECTED";
         st.qrDataUrl = "";
+        st.qrString = "";
+        st.pairingCode = "";
+        st.pairingPhone = "";
+        st.pairingAt = 0;
         st.lastError = "";
+        st.lastStatusCode = null;
         st.connectedPhone = normalizePhone10(sock.user?.id?.split(":")[0] || sock.user?.id || "");
         st.connectedName = sock.user?.name || slotCfg.label;
         console.log(`[Slot ${slotId}] Connected as ${st.connectedPhone} (${st.connectedName})`);
       } else if (connection === "close") {
-        const statusCode = lastDisconnect?.error?.output?.statusCode;
-        const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+        const statusCode =
+          lastDisconnect?.error?.output?.statusCode || lastDisconnect?.error?.statusCode || null;
+        const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
+        const isRestartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
+        const isBadSession = statusCode === DisconnectReason.badSession || statusCode === 500;
+
+        st.lastStatusCode = statusCode;
         st.qrDataUrl = "";
+        st.qrString = "";
         st.connectedPhone = "";
         st.sock = null;
+        st.starting = false;
 
-        if (isLoggedOut) {
+        if (isRestartRequired) {
+          // Normal expected step immediately after QR scan or 8-digit pairing code! Must reconnect fast.
+          st.status = "RECONNECTING";
+          st.lastError = "Device paired! Final handshake reconnect ho raha hai...";
+          console.log(`[Slot ${slotId}] 515 Restart Required — reconnecting immediately with saved creds`);
+          scheduleSlotRestart(slotId, 400);
+        } else if (isLoggedOut) {
           st.status = "LOGGED_OUT";
-          st.lastError = "WhatsApp se logout ho gaya. Naya QR scan karne ke liye Re-link dabayein.";
-          if (typeof auth.clearAuthState === "function") {
-            await auth.clearAuthState();
-          }
-          setTimeout(() => void startWhatsAppSlot(slotId), 3000);
+          st.pairingCode = "";
+          st.pairingPhone = "";
+          st.lastError = "WhatsApp se logout ho gaya (401). Fresh QR taiyar ho raha hai...";
+          await auth.clearAuthState();
+          scheduleSlotRestart(slotId, 2000);
+        } else if (isBadSession || statusCode === 405) {
+          st.status = "RECONNECTING";
+          st.pairingCode = "";
+          st.pairingPhone = "";
+          st.lastError =
+            statusCode === 405
+              ? "Protocol handshake reset (405) — Fresh QR taiyar ho raha hai..."
+              : "Session reset hua (500) — Fresh QR taiyar ho raha hai...";
+          await auth.clearAuthState();
+          scheduleSlotRestart(slotId, 2500);
         } else {
           st.status = "RECONNECTING";
-          st.lastError = lastDisconnect?.error?.message || "Reconnecting...";
-          setTimeout(() => void startWhatsAppSlot(slotId), 5000);
+          const errMsg = lastDisconnect?.error?.message || "Reconnecting...";
+          st.lastError = statusCode ? `${errMsg} (Code ${statusCode})` : errMsg;
+          const retryMs = statusCode === 429 ? 15000 : 3500;
+          scheduleSlotRestart(slotId, retryMs);
         }
       }
     });
@@ -1359,9 +1468,10 @@ async function startWhatsAppSlot(slotId) {
       }
     });
   } catch (err) {
+    st.starting = false;
     st.status = "ERROR";
     st.lastError = err?.message || "Socket start failed";
-    setTimeout(() => void startWhatsAppSlot(slotId), 10000);
+    scheduleSlotRestart(slotId, 8000);
   }
 }
 
@@ -1385,8 +1495,8 @@ function checkPin(req, res) {
 app.get("/", (_req, res) => {
   res.json({
     ok: true,
-    service: "SCHOOL+ 2-Number WhatsApp AI Bot (Voice + Menu + Leads + Staff)",
-    version: "2.2.0",
+    service: "SCHOOL+ 2-Number WhatsApp AI Bot (Voice + Menu + Leads + Staff + Pairing Code)",
+    version: "2.3.0",
     model: GEMINI_MODEL,
     schoolId: SCHOOL_ID,
     enabled: liveConfig.enabled,
@@ -1431,65 +1541,204 @@ app.get("/api/leads", (req, res) => {
   res.json({ ok: true, leads: cachedLeads });
 });
 
+function buildSlotPublicState(id) {
+  const st = slotStates[id];
+  return {
+    slotId: id,
+    label: liveConfig.slots[id]?.label || `Number ${id}`,
+    status: st.status,
+    connectedPhone: st.connectedPhone || "",
+    connectedName: st.connectedName || "",
+    qrDataUrl: st.qrDataUrl || "",
+    qrString: st.qrString || "",
+    pairingCode: st.pairingCode || "",
+    pairingPhone: st.pairingPhone || "",
+    lastError: st.lastError || "",
+    lastStatusCode: st.lastStatusCode,
+    repliedCount: st.repliedCount || 0,
+    voiceCount: st.voiceCount || 0,
+  };
+}
+
+app.get("/api/qr-state", (req, res) => {
+  if (!checkPin(req, res)) return;
+  res.json({
+    ok: true,
+    version: "2.3.0",
+    replyMode: liveConfig.replyMode,
+    parentsCount: Object.keys(parentDirectory).length,
+    leadsCount: cachedLeads.length,
+    logsCount: cachedChatLogs.length,
+    slots: {
+      1: buildSlotPublicState(1),
+      2: buildSlotPublicState(2),
+    },
+  });
+});
+
+app.post("/api/pair/:slotId", async (req, res) => {
+  if (!checkPin(req, res)) return;
+  const id = Number(req.params.slotId);
+  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+
+  const st = slotStates[id];
+  if (st.status === "CONNECTED") {
+    return res.status(400).json({ ok: false, error: "Ye number pehle se connected hai!" });
+  }
+
+  const rawDigits = String(req.body?.phone || "").replace(/\D/g, "");
+  const cleanPhone = rawDigits.length === 10 ? `91${rawDigits}` : rawDigits;
+  if (cleanPhone.length < 11 || cleanPhone.length > 15) {
+    return res.status(400).json({
+      ok: false,
+      error: "Sahi 10-digit WhatsApp mobile number daalein (jaise 9525400122)",
+    });
+  }
+
+  try {
+    // If previous session had stale registered creds or no socket, reset cleanly first
+    if (!st.sock || st.sock?.authState?.creds?.registered) {
+      try {
+        st.sock?.ev?.removeAllListeners?.();
+        st.sock?.ws?.close?.();
+      } catch {}
+      st.sock = null;
+      await clearSlotAuthFiles(id);
+      st.pairingCode = "";
+      st.qrDataUrl = "";
+      st.qrString = "";
+      void startWhatsAppSlot(id);
+    }
+
+    // Wait up to 9 seconds for socket + WS handshake (qrString emitted means WS hello is ready)
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 9000) {
+      if (st.sock && st.qrString) break;
+      if (st.status === "CONNECTED") {
+        return res.json({ ok: true, connected: true });
+      }
+      await new Promise((r) => setTimeout(r, 300));
+    }
+
+    if (!st.sock || typeof st.sock.requestPairingCode !== "function") {
+      return res.status(503).json({
+        ok: false,
+        error: "WhatsApp server abhi connect ho raha hai. 3 second ruk kar dobara button dabayein.",
+      });
+    }
+
+    const rawCode = await st.sock.requestPairingCode(cleanPhone);
+    const formatted = String(rawCode || "").match(/.{1,4}/g)?.join("-") || String(rawCode || "");
+    st.pairingCode = formatted;
+    st.pairingPhone = cleanPhone;
+    st.pairingAt = Date.now();
+    st.lastError = "";
+
+    return res.json({ ok: true, code: formatted, phone: cleanPhone });
+  } catch (err) {
+    const msg = String(err?.message || "Pairing code generate failed");
+    st.lastError = msg.includes("428") || msg.includes("Closed")
+      ? "Connection busy tha — 'Fresh Reset QR' dabakar 4 second baad code maangein."
+      : msg;
+    return res.status(500).json({ ok: false, error: st.lastError });
+  }
+});
+
+app.post("/api/reset/:slotId", async (req, res) => {
+  if (!checkPin(req, res)) return;
+  const id = Number(req.params.slotId);
+  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+  const st = slotStates[id];
+  if (st.reconnectTimer) {
+    clearTimeout(st.reconnectTimer);
+    st.reconnectTimer = null;
+  }
+  try {
+    st.sock?.ev?.removeAllListeners?.();
+    st.sock?.ws?.close?.();
+  } catch {}
+  st.sock = null;
+  st.starting = false;
+  await clearSlotAuthFiles(id);
+  st.connectedPhone = "";
+  st.connectedName = "";
+  st.qrDataUrl = "";
+  st.qrString = "";
+  st.pairingCode = "";
+  st.pairingPhone = "";
+  st.lastError = "";
+  st.status = "RECONNECTING";
+  scheduleSlotRestart(id, 600);
+  res.json({ ok: true });
+});
+
 app.post("/api/logout/:slotId", async (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
   if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
   const st = slotStates[id];
+  if (st.reconnectTimer) {
+    clearTimeout(st.reconnectTimer);
+    st.reconnectTimer = null;
+  }
   try {
     await st.sock?.logout?.();
   } catch {}
   try {
-    const localDir = path.join(__dirname, `auth_info_slot_${id}`);
-    if (fs.existsSync(localDir)) fs.rmSync(localDir, { recursive: true, force: true });
-    if (supabase && SCHOOL_ID) {
-      await supabase
-        .from("kv_documents")
-        .delete()
-        .eq("path", `schools/${SCHOOL_ID}/whatsapp_bot_auth/slot_${id}`);
-    }
+    st.sock?.ev?.removeAllListeners?.();
+    st.sock?.ws?.close?.();
   } catch {}
+  st.sock = null;
+  st.starting = false;
+  await clearSlotAuthFiles(id);
   st.connectedPhone = "";
+  st.connectedName = "";
   st.qrDataUrl = "";
+  st.qrString = "";
+  st.pairingCode = "";
+  st.pairingPhone = "";
+  st.lastError = "";
   st.status = "RECONNECTING";
-  setTimeout(() => void startWhatsAppSlot(id), 1500);
+  scheduleSlotRestart(id, 1000);
   res.json({ ok: true });
 });
 
 function renderQrPageHtml(onlySlot = null, pinQuery = "") {
   const slotsToRender = onlySlot ? [onlySlot] : [1, 2];
-  const cards = slotsToRender
+  const initialData = {
+    slots: {
+      1: buildSlotPublicState(1),
+      2: buildSlotPublicState(2),
+    },
+  };
+
+  const cardsHtml = slotsToRender
     .map((id) => {
-      const st = slotStates[id];
       const label = escapeHtml(liveConfig.slots[id]?.label || `Number ${id}`);
-      const isConnected = st.status === "CONNECTED";
-      const badgeColor = isConnected
-        ? "#10b981"
-        : st.status === "WAITING_QR"
-        ? "#f59e0b"
-        : "#64748b";
       return `
-        <div class="card">
+        <div class="card" id="slot-card-${id}">
           <div class="head">
             <div>
-              <div class="title">Slot ${id}: ${label}</div>
-              <div class="sub">${
-                st.connectedPhone ? `Connected: +91 ${escapeHtml(st.connectedPhone)}` : "Linked Devices QR"
-              }</div>
+              <div class="title">Slot ${id}: <span id="slot-label-${id}">${label}</span></div>
+              <div class="sub" id="slot-sub-${id}">Checking status...</div>
             </div>
-            <span class="badge" style="background:${badgeColor}22;color:${badgeColor};border-color:${badgeColor}55">${escapeHtml(
-        st.status
-      )}</span>
+            <span class="badge" id="slot-badge-${id}">STARTING</span>
           </div>
-          ${
-            isConnected
-              ? `<div class="okbox">✓ WhatsApp AI Bot Active<br/><small>Replies: ${st.repliedCount} · Voice Notes: ${st.voiceCount}</small></div>
-                 <button class="btn danger" onclick="logoutSlot(${id})">Disconnect / Naya Number Link Karein</button>`
-              : st.qrDataUrl
-              ? `<div class="qrwrap"><img src="${st.qrDataUrl}" alt="Slot ${id} QR"/></div>
-                 <p class="hint">WhatsApp → 3 Dots (⋮) → Linked Devices → Link a Device → Scan Karein</p>`
-              : `<div class="wait">${escapeHtml(st.lastError || "QR taiyar ho raha hai... 4 second me auto-refresh hoga")}</div>`
-          }
+          <div id="slot-body-${id}">
+            <div class="wait">QR aur Linking system taiyar ho raha hai...</div>
+          </div>
+          <div id="slot-pair-${id}" class="pairbox">
+            <div class="pairtitle">1 Mobile Hai? Phone Number se Link Karein (Bina QR Scan)</div>
+            <div class="pairrow">
+              <input id="pair-input-${id}" type="tel" inputmode="numeric" maxlength="15" placeholder="10-digit WhatsApp No (e.g. 9525400122)"/>
+              <button class="btn primary" id="pair-btn-${id}" onclick="requestPairCode(${id})">8-Digit Code Lein</button>
+            </div>
+            <div id="pair-result-${id}"></div>
+          </div>
+          <div class="actions">
+            <button class="btn subtle" onclick="resetSlot(${id})">Fresh Reset QR</button>
+            <button class="btn danger" id="logout-btn-${id}" style="display:none" onclick="logoutSlot(${id})">Disconnect Number</button>
+          </div>
         </div>`;
     })
     .join("");
@@ -1499,43 +1748,209 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ WhatsApp AI Bot QR</title>
+  <title>SCHOOL+ WhatsApp AI Bot Linking (v2.3)</title>
   <style>
-    body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:20px}
-    .wrap{max-width:860px;margin:0 auto}
+    *{box-sizing:border-box}
+    body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
+    .wrap{max-width:920px;margin:0 auto}
     h1{font-size:20px;margin:0 0 6px}
-    .meta{font-size:12px;color:#94a3b8;margin-bottom:18px}
-    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
-    .card{background:#0f172a;border:1px solid #1e293b;border-radius:18px;padding:18px}
-    .head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:14px}
+    .meta{font-size:12px;color:#94a3b8;margin-bottom:14px}
+    .tip{background:#0f172a;border:1px solid #1e3a8a;border-radius:12px;padding:10px 14px;font-size:12px;color:#bfdbfe;margin-bottom:16px;line-height:1.5}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:16px}
+    .card{background:#0f172a;border:1px solid #1e293b;border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:12px}
+    .head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
     .title{font-weight:800;font-size:15px}
     .sub{font-size:12px;color:#94a3b8;margin-top:2px}
-    .badge{font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;border:1px solid}
-    .qrwrap{background:#fff;padding:12px;border-radius:14px;display:inline-block;margin:4px auto}
-    .qrwrap img{display:block;width:240px;height:240px}
-    .hint{font-size:12px;color:#cbd5e1;margin-top:10px}
-    .okbox{padding:24px;border-radius:14px;background:#064e3b66;border:1px solid #10b98166;color:#6ee7b7;font-weight:700;text-align:center;margin-bottom:12px}
-    .wait{padding:28px;border-radius:14px;background:#1e293b88;color:#cbd5e1;font-size:13px;text-align:center}
-    .btn{width:100%;padding:10px;border-radius:10px;border:0;font-weight:700;cursor:pointer;font-size:12px}
+    .badge{font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;border:1px solid #334155;white-space:nowrap}
+    .qrwrap{background:#fff;padding:12px;border-radius:14px;display:block;width:max-content;margin:0 auto}
+    .qrwrap img{display:block;width:230px;height:230px}
+    .hint{font-size:12px;color:#cbd5e1;margin:8px 0 0;text-align:center;line-height:1.4}
+    .okbox{padding:20px;border-radius:14px;background:#064e3b66;border:1px solid #10b98166;color:#6ee7b7;font-weight:700;text-align:center}
+    .wait{padding:22px;border-radius:14px;background:#1e293b88;color:#cbd5e1;font-size:13px;text-align:center;line-height:1.45}
+    .pairbox{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:12px}
+    .pairtitle{font-size:11px;font-weight:800;color:#fbbf24;text-transform:uppercase;letter-spacing:.3px;margin-bottom:8px}
+    .pairrow{display:flex;gap:8px;flex-wrap:wrap}
+    .pairrow input{flex:1;min-width:155px;padding:9px 11px;border-radius:9px;border:1px solid #334155;background:#020617;color:#f8fafc;font-size:13px;outline:none}
+    .codebox{margin-top:10px;padding:12px;border-radius:10px;background:#052e16;border:1px solid #16a34a;text-align:center}
+    .codeval{font-size:24px;font-weight:900;letter-spacing:3px;color:#86efac;font-family:ui-monospace,monospace}
+    .codemsg{font-size:11px;color:#dcfce7;margin-top:6px;line-height:1.4}
+    .err{margin-top:8px;font-size:12px;color:#fda4af}
+    .actions{display:flex;gap:8px}
+    .btn{padding:9px 12px;border-radius:10px;border:0;font-weight:700;cursor:pointer;font-size:12px;flex:1}
+    .primary{background:#2563eb;color:#fff;flex:0 0 auto}
+    .subtle{background:#1e293b;color:#cbd5e1}
     .danger{background:#be123c;color:#fff}
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ 2-Number WhatsApp AI Bot (v2.2)</h1>
-    <div class="meta">Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
+    <h1>SCHOOL+ 2-Number WhatsApp AI Bot (v2.3)</h1>
+    <div class="meta" id="top-meta">Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
   }</b> · Leads: <b>${cachedLeads.length}</b> · Logs: <b>${cachedChatLogs.length}</b></div>
-    <div class="grid">${cards}</div>
+    <div class="tip">
+      <b>Agar "Couldn't link device" aaye:</b>
+      (1) Mobile WhatsApp → Linked Devices me check karein ki 4 devices full to nahi hain (ek purana device hatayein).
+      (2) Camera QR scan karne ke bajaye niche <b>8-Digit Code</b> se link karein — 1 hi mobile par bina camera ke turant link ho jata hai!
+    </div>
+    <div class="grid">${cardsHtml}</div>
   </div>
   <script>
     var pinQ = ${JSON.stringify(pinQuery)};
+    var slotsVisible = ${JSON.stringify(slotsToRender)};
+    var lastQrBySlot = {};
+    var lastStatusBySlot = {};
+
+    function pinSuffix() {
+      return pinQ ? ("?pin=" + encodeURIComponent(pinQ)) : "";
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, function(c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+      });
+    }
+
+    function applySlotState(s) {
+      var id = s.slotId;
+      var badge = document.getElementById("slot-badge-" + id);
+      var sub = document.getElementById("slot-sub-" + id);
+      var body = document.getElementById("slot-body-" + id);
+      var pairBox = document.getElementById("slot-pair-" + id);
+      var pairRes = document.getElementById("pair-result-" + id);
+      var logoutBtn = document.getElementById("logout-btn-" + id);
+      if (!badge || !body) return;
+
+      var isConn = s.status === "CONNECTED";
+      var color = isConn ? "#10b981" : s.status === "WAITING_QR" ? "#f59e0b" : "#64748b";
+      badge.textContent = s.status;
+      badge.style.background = color + "22";
+      badge.style.color = color;
+      badge.style.borderColor = color + "55";
+
+      sub.textContent = s.connectedPhone
+        ? ("Connected: +91 " + s.connectedPhone)
+        : "WhatsApp Linked Devices";
+
+      pairBox.style.display = isConn ? "none" : "block";
+      logoutBtn.style.display = isConn ? "block" : "none";
+
+      if (isConn) {
+        lastQrBySlot[id] = "";
+        body.innerHTML =
+          '<div class="okbox">✓ WhatsApp AI Bot Active<br/><small>Replies: ' +
+          s.repliedCount +
+          " · Voice Notes: " +
+          s.voiceCount +
+          "</small></div>";
+      } else if (s.qrDataUrl) {
+        // Only redraw <img> when QR string actually changes so phone camera stays locked without flicker!
+        if (lastQrBySlot[id] !== s.qrString || lastStatusBySlot[id] !== s.status) {
+          lastQrBySlot[id] = s.qrString;
+          body.innerHTML =
+            '<div class="qrwrap"><img src="' +
+            s.qrDataUrl +
+            '" alt="Slot ' +
+            id +
+            ' QR"/></div>' +
+            '<p class="hint">WhatsApp → ⋮ → Linked Devices → Link a Device → QR Scan karein</p>';
+        }
+      } else {
+        lastQrBySlot[id] = "";
+        body.innerHTML =
+          '<div class="wait">' +
+          esc(s.lastError || "WhatsApp server se QR mangwaya ja raha hai...") +
+          "</div>";
+      }
+
+      if (!isConn && s.pairingCode) {
+        pairRes.innerHTML =
+          '<div class="codebox">' +
+          '<div class="codeval">' + esc(s.pairingCode) + '</div>' +
+          '<div class="codemsg">WhatsApp → Linked Devices → Link a Device → niche <b>"Link with phone number instead"</b> dabayein aur ye code daalein (+' + esc(s.pairingPhone) + ').</div>' +
+          "</div>";
+      }
+
+      lastStatusBySlot[id] = s.status;
+    }
+
+    function pollState() {
+      fetch("/api/qr-state" + pinSuffix())
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (!data || !data.ok) return;
+          var meta = document.getElementById("top-meta");
+          if (meta) {
+            meta.innerHTML =
+              "Mode: <b>" + esc(data.replyMode) +
+              "</b> · Parents: <b>" + data.parentsCount +
+              "</b> · Leads: <b>" + data.leadsCount +
+              "</b> · Logs: <b>" + data.logsCount + "</b>";
+          }
+          slotsVisible.forEach(function(id) {
+            if (data.slots && data.slots[id]) applySlotState(data.slots[id]);
+          });
+        })
+        .catch(function() {});
+    }
+
+    function requestPairCode(id) {
+      var input = document.getElementById("pair-input-" + id);
+      var btn = document.getElementById("pair-btn-" + id);
+      var resEl = document.getElementById("pair-result-" + id);
+      var phone = (input && input.value || "").trim();
+      if (!phone) {
+        resEl.innerHTML = '<div class="err">Pehle apna 10-digit WhatsApp number likhein.</div>';
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Ban raha hai...";
+      resEl.innerHTML = '<div class="hint" style="text-align:left">8-digit code banaya ja raha hai (4-6 sec rukhein)...</div>';
+      fetch("/api/pair/" + id + pinSuffix(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: phone })
+      })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (data && data.ok && data.code) {
+            resEl.innerHTML =
+              '<div class="codebox">' +
+              '<div class="codeval">' + esc(data.code) + '</div>' +
+              '<div class="codemsg">WhatsApp → Linked Devices → Link a Device → <b>"Link with phone number instead"</b> me ye code daalein.</div>' +
+              "</div>";
+          } else {
+            resEl.innerHTML = '<div class="err">' + esc((data && data.error) || "Code nahi ban paya. Fresh Reset QR dabakar try karein.") + "</div>";
+          }
+        })
+        .catch(function() {
+          resEl.innerHTML = '<div class="err">Server se sampark nahi ho paya.</div>';
+        })
+        .finally(function() {
+          btn.disabled = false;
+          btn.textContent = "8-Digit Code Lein";
+          pollState();
+        });
+    }
+
+    function resetSlot(id) {
+      lastQrBySlot[id] = "";
+      document.getElementById("pair-result-" + id).innerHTML = "";
+      fetch("/api/reset/" + id + pinSuffix(), { method: "POST" })
+        .then(function() { setTimeout(pollState, 1000); });
+    }
+
     function logoutSlot(id) {
       if (!confirm("Slot " + id + " ko disconnect karna hai?")) return;
-      fetch("/api/logout/" + id + (pinQ ? ("?pin=" + encodeURIComponent(pinQ)) : ""), { method: "POST" })
-        .then(function(){ setTimeout(function(){ location.reload(); }, 1200); });
+      fetch("/api/logout/" + id + pinSuffix(), { method: "POST" })
+        .then(function() { setTimeout(pollState, 1200); });
     }
-    setTimeout(function(){ location.reload(); }, 4000);
+
+    var initSlots = ${JSON.stringify(initialData.slots)};
+    slotsVisible.forEach(function(id) {
+      if (initSlots[id]) applySlotState(initSlots[id]);
+    });
+    setInterval(pollState, 2500);
   </script>
 </body>
 </html>`;
@@ -1557,9 +1972,9 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v2.2] Server started on port ${PORT}`);
+  console.log(`[Bot v2.3] Server started on port ${PORT}`);
   await refreshSchoolConfigFromSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
   void startWhatsAppSlot(1);
-  setTimeout(() => void startWhatsAppSlot(2), 2500);
+  setTimeout(() => void startWhatsAppSlot(2), 3500);
 });
