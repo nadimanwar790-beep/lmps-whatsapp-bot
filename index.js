@@ -1505,7 +1505,7 @@ async function startWhatsAppSlot(slotId) {
 
 // ── EXPRESS SERVER & QR DASHBOARD ─────────────────────────────────────────────
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: "4mb" }));
 
 function checkPin(req, res) {
   if (!BOT_DASHBOARD_PIN) return true;
@@ -1523,8 +1523,8 @@ function checkPin(req, res) {
 app.get("/", (_req, res) => {
   res.json({
     ok: true,
-    service: "SCHOOL+ 2-Number WhatsApp AI Bot (Baileys v7 + Voice + Menu + Leads + Pairing Code)",
-    version: "2.4.0",
+    service: "SCHOOL+ 2-Number WhatsApp AI Bot (Baileys v7 + Voice + Menu + Leads + Hybrid Link)",
+    version: "2.5.0",
     model: GEMINI_MODEL,
     schoolId: SCHOOL_ID,
     enabled: liveConfig.enabled,
@@ -1592,7 +1592,7 @@ app.get("/api/qr-state", (req, res) => {
   if (!checkPin(req, res)) return;
   res.json({
     ok: true,
-    version: "2.4.0",
+    version: "2.5.0",
     replyMode: liveConfig.replyMode,
     parentsCount: Object.keys(parentDirectory).length,
     leadsCount: cachedLeads.length,
@@ -1740,6 +1740,88 @@ app.post("/api/logout/:slotId", async (req, res) => {
   res.json({ ok: true });
 });
 
+app.get("/api/export-session/:slotId", (req, res) => {
+  if (!checkPin(req, res)) return;
+  const id = Number(req.params.slotId);
+  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+  const localDir = getSlotAuthDir(id);
+  const credsPath = path.join(localDir, "creds.json");
+  if (!fs.existsSync(credsPath)) {
+    return res.status(404).json({ ok: false, error: "Is slot ka koi linked session nahi hai." });
+  }
+  const files = {};
+  for (const name of fs.readdirSync(localDir)) {
+    if (!name.endsWith(".json")) continue;
+    const full = path.join(localDir, name);
+    if (fs.statSync(full).size < 512 * 1024) {
+      files[name] = fs.readFileSync(full, "utf8");
+    }
+  }
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Content-Disposition", `attachment; filename="lmps-wa-slot${id}-session.json"`);
+  res.send(
+    JSON.stringify({
+      type: "SCHOOL_PLUS_WA_SESSION_V1",
+      slotId: id,
+      exportedAt: new Date().toISOString(),
+      files,
+    })
+  );
+});
+
+app.post("/api/import-session/:slotId", async (req, res) => {
+  if (!checkPin(req, res)) return;
+  const id = Number(req.params.slotId);
+  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+
+  const files = req.body?.files;
+  if (!files || typeof files !== "object" || typeof files["creds.json"] !== "string") {
+    return res.status(400).json({
+      ok: false,
+      error: "Galat session file! Sahi 'lmps-wa-slot-session.json' file chunein.",
+    });
+  }
+
+  const st = slotStates[id];
+  if (st.reconnectTimer) {
+    clearTimeout(st.reconnectTimer);
+    st.reconnectTimer = null;
+  }
+  try {
+    st.sock?.ev?.removeAllListeners?.();
+    st.sock?.ws?.close?.();
+  } catch {}
+  st.sock = null;
+  st.starting = false;
+
+  await clearSlotAuthFiles(id);
+  const localDir = getSlotAuthDir(id);
+  fs.mkdirSync(localDir, { recursive: true });
+  let count = 0;
+  for (const [fname, content] of Object.entries(files)) {
+    if (
+      !fname ||
+      typeof content !== "string" ||
+      !fname.endsWith(".json") ||
+      fname.includes("..") ||
+      fname.includes("/") ||
+      fname.includes("\\")
+    ) {
+      continue;
+    }
+    fs.writeFileSync(path.join(localDir, fname), content, "utf8");
+    count += 1;
+  }
+
+  st.pairingCode = "";
+  st.qrDataUrl = "";
+  st.qrString = "";
+  st.lastError = `Session imported (${count} files) — WhatsApp se jud raha hai...`;
+  st.status = "RECONNECTING";
+  scheduleSlotRestart(id, 400);
+  res.json({ ok: true, count });
+});
+
 function renderQrPageHtml(onlySlot = null, pinQuery = "") {
   const slotsToRender = onlySlot ? [onlySlot] : [1, 2];
   const initialData = {
@@ -1772,6 +1854,18 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
             </div>
             <div id="pair-result-${id}"></div>
           </div>
+          <div id="slot-export-${id}" class="pairbox" style="display:none">
+            <div class="pairtitle" style="color:#6ee7b7">Session Backup (Render par Upload Karne ke Liye)</div>
+            <button class="btn primary" style="width:100%" onclick="downloadSession(${id})">Session File Download Karein</button>
+          </div>
+          <div id="slot-import-${id}" class="pairbox">
+            <div class="pairtitle" style="color:#93c5fd">Render Block Ho? Laptop/PC se Link Session Upload Karein</div>
+            <div class="pairrow">
+              <input id="import-file-${id}" type="file" accept=".json,application/json" style="font-size:11px;padding:6px"/>
+              <button class="btn subtle" onclick="uploadSession(${id})">Session Upload Karein</button>
+            </div>
+            <div id="import-result-${id}"></div>
+          </div>
           <div class="actions">
             <button class="btn subtle" onclick="resetSlot(${id})">Fresh Reset QR</button>
             <button class="btn danger" id="logout-btn-${id}" style="display:none" onclick="logoutSlot(${id})">Disconnect Number</button>
@@ -1785,7 +1879,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ WhatsApp AI Bot Linking (v2.4)</title>
+  <title>SCHOOL+ WhatsApp AI Bot Linking (v2.5)</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
@@ -1821,15 +1915,14 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ 2-Number WhatsApp AI Bot (v2.4 — Baileys v7)</h1>
+    <h1>SCHOOL+ 2-Number WhatsApp AI Bot (v2.5 — Baileys v7 + Session Bridge)</h1>
     <div class="meta" id="top-meta">Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
   }</b> · Leads: <b>${cachedLeads.length}</b> · Logs: <b>${cachedChatLogs.length}</b></div>
     <div class="tip">
-      <b>Zaroori Baat:</b>
-      (1) Agar aapne abhi lagatar kai baar try kiya tha, to <b>10–15 minute ruk kar</b> naya code lein (WhatsApp bar-bar attempt par temporary block laga deta hai).
-      (2) WhatsApp me <b>Linked Devices</b> 4 se kam rakhein.
-      (3) Slot 2 sirf tab chalu hoga jab aap uspar <b>Fresh Reset QR</b> ya <b>8-Digit Code</b> dabayenge — taaki Slot 1 par traffic double na ho!
+      <b>Agar Render par QR aur 8-Digit Code dono fail ho rahe hain:</b>
+      WhatsApp aksar free cloud servers (Render) ka IP temporary block kar deta hai.
+      Is bot ko ek baar apne <b>School PC / Laptop (Jio/Airtel net)</b> par chalakar link karein → <b>"Session File Download Karein"</b> dabayein → aur yahan <b>"Session Upload Karein"</b> kar dein!
     </div>
     <div class="grid">${cardsHtml}</div>
   </div>
@@ -1871,6 +1964,10 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
         : "WhatsApp Linked Devices";
 
       pairBox.style.display = isConn ? "none" : "block";
+      var exportBox = document.getElementById("slot-export-" + id);
+      var importBox = document.getElementById("slot-import-" + id);
+      if (exportBox) exportBox.style.display = isConn ? "block" : "none";
+      if (importBox) importBox.style.display = isConn ? "none" : "block";
       logoutBtn.style.display = isConn ? "block" : "none";
 
       if (isConn) {
@@ -1984,6 +2081,47 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
         .then(function() { setTimeout(pollState, 1200); });
     }
 
+    function downloadSession(id) {
+      window.location.href = "/api/export-session/" + id + pinSuffix();
+    }
+
+    function uploadSession(id) {
+      var input = document.getElementById("import-file-" + id);
+      var resEl = document.getElementById("import-result-" + id);
+      var file = input && input.files && input.files[0];
+      if (!file) {
+        resEl.innerHTML = '<div class="err">Pehle apni downloaded session .json file chunein.</div>';
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function() {
+        try {
+          var parsed = JSON.parse(String(reader.result || "{}"));
+          resEl.innerHTML = '<div class="hint" style="text-align:left">Upload aur connect ho raha hai...</div>';
+          fetch("/api/import-session/" + id + pinSuffix(), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ files: parsed.files || parsed })
+          })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+              if (data && data.ok) {
+                resEl.innerHTML = '<div class="codemsg" style="color:#6ee7b7">Session upload ho gaya! 3 second me connect hoga.</div>';
+                setTimeout(pollState, 1200);
+              } else {
+                resEl.innerHTML = '<div class="err">' + esc((data && data.error) || "Upload failed") + "</div>";
+              }
+            })
+            .catch(function() {
+              resEl.innerHTML = '<div class="err">Upload error.</div>';
+            });
+        } catch (e) {
+          resEl.innerHTML = '<div class="err">Galat JSON file.</div>';
+        }
+      };
+      reader.readAsText(file);
+    }
+
     var initSlots = ${JSON.stringify(initialData.slots)};
     slotsVisible.forEach(function(id) {
       if (initSlots[id]) applySlotState(initSlots[id]);
@@ -2013,7 +2151,7 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v2.4] Server started on port ${PORT}`);
+  console.log(`[Bot v2.5] Server started on port ${PORT}`);
   await refreshSchoolConfigFromSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
   void startWhatsAppSlot(1);
