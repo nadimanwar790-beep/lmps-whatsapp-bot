@@ -18,7 +18,11 @@ async function getBaileys() {
 // ── ENV & DEFAULTS ────────────────────────────────────────────────────────────
 const PORT = Number(process.env.PORT || 3000);
 const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
+const GEMINI_API_KEYS_RAW = String(process.env.GEMINI_API_KEYS || "").trim();
 const GEMINI_MODEL = String(process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+const GEMINI_FALLBACK_MODEL = String(process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash-lite").trim();
+const MAX_SLOTS = Math.min(5, Math.max(1, Number(process.env.MAX_SLOTS || 5)));
+const ALL_SLOT_IDS = Array.from({ length: MAX_SLOTS }, (_, i) => i + 1);
 const SCHOOL_ID = String(process.env.SCHOOL_ID || "MySyHGP5AguNdisdPKRu").trim();
 const SUPABASE_URL = String(
   process.env.SUPABASE_URL || "https://mcdwtjpiekqpusnfjnco.supabase.co"
@@ -30,17 +34,17 @@ const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY |
 const BOT_DASHBOARD_PIN = String(process.env.BOT_DASHBOARD_PIN || "").trim();
 
 const DEFAULT_SYSTEM_PROMPT = `Tum Life Maker Public School (Affour, Nagra, Saran) ke AI WhatsApp Assistant ho.
-Tumhara kaam parents aur new admission visitors ke sawalon ka vinamrata se chhota, clear aur sahi jawab dena hai (Hindi, Bhojpuri, Hinglish ya English — jis bhasha me sawaal ho).
+Tumhara kaam parents aur new admission visitors ke sawalon ka vinamrata se seedha, sahi aur poora jawab dena hai (Hindi, Bhojpuri, Hinglish ya English — jis bhasha me sawaal ho).
 - Classes: Nursery se Class 10 tak (CBSE pattern)
-- Online Admission & Portal: https://lmps27.vercel.app
 - Admin: Nadim Sir | Principal: Shahid Khan Sir | Director: Md. Ehsan Hussain Sir
 - School Contact: 9525400122, 9835763641
 Niyam:
-1. Agar unknown visitor ho to sirf upar di gayi public school jankari aur admission link do — kisi student ka personal data bilkul mat batao.
-2. Agar verified parent ka data context me diya gaya ho (Attendance, Fee Status, Receipt, Homework, Notice), to wahi verified jankari vinamrata se batao.
-3. Agar parent Fee Receipt ya Admit Card maange to unhe verified Fee Status batakar portal link (https://lmps27.vercel.app) se official PDF download karne ko kaho.
+1. Hamesha pehle niche context me di gayi ASLI APP JANKARI (Attendance, Pending/Paid Fee aur Receipt No., Homework, Exam Marks/Result %, Class-wise Fee Chart, Bus Routes, Exam Timetable, Notices) seedha WhatsApp message me poora likh kar batao — sirf website ya portal link mat bhejna.
+2. Portal link (https://lmps27.vercel.app) sirf tabhi aakhir me do jab user online admission form bharna chahe ya PDF receipt/admit card download maange (lekin usse pehle saari details yahin likh do).
+3. Agar unknown visitor ho to public school jankari, Class-wise Fee Chart, Bus Routes aur Notices batao — kisi doosre student ka personal data bilkul mat batao.
 4. Agar koi aisi baat pooche jo context me nahi hai (jaise special fee discount, personal complaint, ya urgent transfer), to kaho: "Is vishay par sahi jankari ke liye kripya school office me call ya visit karein (9525400122 / 9835763641)."
-5. Kabhi khud se nakli fee, date ya result mat banao. Jawab 3-6 line me chhota aur saaf rakho.`;
+5. Kabhi khud se nakli fee, date ya result mat banao. Jawab clear aur concise rakho.
+6. Greeting me kabhi "Namaste" mat bolo — hamesha India time ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.`;
 
 const SCHOOL_TRIGGER_KEYWORDS = [
   "school",
@@ -128,7 +132,19 @@ const supabase =
     ? createClient(SUPABASE_URL, SUPABASE_KEY)
     : null;
 
-const ai = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
+const GEMINI_KEY_LIST = Array.from(
+  new Set(
+    [GEMINI_API_KEY, ...GEMINI_API_KEYS_RAW.split(/[\s,;]+/)]
+      .map((k) => String(k || "").trim())
+      .filter(Boolean)
+  )
+);
+const geminiClients = GEMINI_KEY_LIST.map((key) => ({
+  keyMask: `${key.slice(0, 6)}...${key.slice(-4)}`,
+  client: new GoogleGenAI({ apiKey: key }),
+}));
+let geminiKeyCursor = 0;
+const ai = geminiClients[0]?.client || null;
 
 // ── RUNTIME STATE ─────────────────────────────────────────────────────────────
 let liveConfig = {
@@ -141,6 +157,8 @@ let liveConfig = {
   humanPauseMinutes: 120,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   liveNotice: "",
+  dailyRoutineChart: "",
+  sirLiveStatus: { mode: "AUTO", customText: "", untilMs: 0 },
   portalUrl: "https://lmps27.vercel.app",
   schoolName: "Life Maker Public School",
   schoolAddress: "Affour, Nagra, Saran",
@@ -150,21 +168,44 @@ let liveConfig = {
   slots: {
     1: { enabled: true, label: String(process.env.SLOT1_LABEL || "Number 1 (Primary)") },
     2: { enabled: true, label: String(process.env.SLOT2_LABEL || "Number 2 (Secondary)") },
+    3: { enabled: process.env.SLOT3_ENABLED === "true", label: String(process.env.SLOT3_LABEL || "Number 3 (Office)") },
+    4: { enabled: process.env.SLOT4_ENABLED === "true", label: String(process.env.SLOT4_LABEL || "Number 4 (Admission)") },
+    5: { enabled: process.env.SLOT5_ENABLED === "true", label: String(process.env.SLOT5_LABEL || "Number 5 (Extra)") },
   },
 };
+
+// Default 2027-28 Fee Chart fallback (overridden automatically when App syncs live Fee Chart)
+const DEFAULT_FEE_CHART = [
+  { className: "Nursery", tuitionFee: 350, examFee: 300, registrationFee: 300, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 1950 },
+  { className: "L.K.G.", tuitionFee: 400, examFee: 300, registrationFee: 300, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 2000 },
+  { className: "U.K.G.", tuitionFee: 450, examFee: 300, registrationFee: 300, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 2050 },
+  { className: "Class I", tuitionFee: 500, examFee: 600, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 2600 },
+  { className: "Class II", tuitionFee: 600, examFee: 600, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 2700 },
+  { className: "Class III", tuitionFee: 700, examFee: 600, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 2800 },
+  { className: "Class IV", tuitionFee: 800, examFee: 600, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 2900 },
+  { className: "Class V", tuitionFee: 900, examFee: 600, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 3000 },
+  { className: "Class VI", tuitionFee: 1000, examFee: 800, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 3300 },
+  { className: "Class VII", tuitionFee: 1100, examFee: 800, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 3400 },
+  { className: "Class VIII", tuitionFee: 1200, examFee: 800, registrationFee: 500, diaryKitTotal: 500, developmentCharge: 500, totalWithTuition: 3500 },
+  { className: "Class IX", tuitionFee: 1800, examFee: 2000, registrationFee: 1000, diaryKitTotal: 500, developmentCharge: 1000, totalWithTuition: 11300 },
+  { className: "Class X", tuitionFee: 2000, examFee: 2000, registrationFee: 1000, diaryKitTotal: 500, developmentCharge: 1000, totalWithTuition: 11500 },
+];
 
 // Synced live data from SCHOOL+ App
 let parentDirectory = {};
 let syncedNotices = [];
 let syncedSchoolMeta = {};
 let syncedStaffSummary = null;
+let syncedFeeChart = [];
+let syncedBusRoutes = [];
+let syncedExamTimetables = [];
 let cachedChatLogs = [];
 let cachedLeads = [];
 
-const slotStates = {
-  1: {
-    slotId: 1,
-    status: "STARTING",
+function createInitialSlotState(slotId) {
+  return {
+    slotId,
+    status: slotId === 1 ? "STARTING" : "STANDBY",
     qrDataUrl: "",
     qrString: "",
     pairingCode: "",
@@ -179,36 +220,52 @@ const slotStates = {
     starting: false,
     reconnectTimer: null,
     sock: null,
-  },
-  2: {
-    slotId: 2,
-    status: "STARTING",
-    qrDataUrl: "",
-    qrString: "",
-    pairingCode: "",
-    pairingPhone: "",
-    pairingAt: 0,
-    connectedPhone: "",
-    connectedName: "",
-    lastError: "",
-    lastStatusCode: null,
-    repliedCount: 0,
-    voiceCount: 0,
-    starting: false,
-    reconnectTimer: null,
-    sock: null,
-  },
-};
+  };
+}
+
+const slotStates = Object.fromEntries(
+  ALL_SLOT_IDS.map((id) => [id, createInitialSlotState(id)])
+);
 
 // Memory & Safety Trackers
 const botSentMessageIds = new Set();
+const processedMessageIds = new Set();
 const humanPausedUntil = new Map(); // `${slotId}:${chatJid}` -> epochMs
 const chatHistoryMap = new Map(); // `${slotId}:${chatJid}` -> Array<{ role, text }>
 const chatMenuActiveAt = new Map(); // `${slotId}:${chatJid}` -> epochMs
 const awaitingLeadCapture = new Map(); // `${slotId}:${chatJid}` -> { at: number }
 const nonTextCooldownMap = new Map(); // `${slotId}:${chatJid}` -> epochMs
+let debugEvents = [];
+
+function recordDebugEvent(slotId, reason, extra = {}) {
+  debugEvents = [
+    {
+      at: new Date().toISOString(),
+      slotId,
+      reason,
+      ...extra,
+    },
+    ...debugEvents,
+  ].slice(0, 20);
+}
 
 // ── HELPERS ───────────────────────────────────────────────────────────────────
+function getIstGreeting() {
+  try {
+    const hourStr = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "numeric",
+      hour12: false,
+    }).format(new Date());
+    const h = Number(hourStr) % 24;
+    if (h >= 4 && h < 12) return "Good Morning";
+    if (h >= 12 && h < 17) return "Good Afternoon";
+    return "Good Evening";
+  } catch {
+    return "Good Morning";
+  }
+}
+
 function normalizePhone10(raw) {
   const digits = String(raw || "").replace(/\D/g, "");
   if (digits.length >= 10) return digits.slice(-10);
@@ -230,7 +287,7 @@ function isGreetingOrMenuCommand(text) {
     .replace(/[^\p{L}\p{N}\s]/gu, "")
     .trim();
   if (!cleaned) return false;
-  return /^(hi+|hii+|hello+|hey+|hlo+|namaste|namaskar|pranam|salam|assalam\s*alaikum|assalamualaikum|good\s*(morning|afternoon|evening)|menu|start|help|madad|0)$/i.test(
+  return /^(hi+|hii+|hello+|hey+|hlo+|namaste|namaskar|pranam|salam|assalam\s*alaikum|assalamualaikum|good\s*(morning|afternoon|evening)|menu|start|help|madad|0)(\s+(sir|ji|madam|mam|school|bot))?$/i.test(
     cleaned
   );
 }
@@ -267,6 +324,12 @@ function extractMessageText(msg) {
   if (m.viewOnceMessage?.message) {
     return extractMessageText({ message: m.viewOnceMessage.message });
   }
+  if (m.viewOnceMessageV2?.message) {
+    return extractMessageText({ message: m.viewOnceMessageV2.message });
+  }
+  if (m.editedMessage?.message) {
+    return extractMessageText({ message: m.editedMessage.message });
+  }
   return "";
 }
 
@@ -276,6 +339,7 @@ function extractAudioMessage(msg) {
   if (m.audioMessage) return m.audioMessage;
   if (m.ephemeralMessage?.message) return extractAudioMessage({ message: m.ephemeralMessage.message });
   if (m.viewOnceMessage?.message) return extractAudioMessage({ message: m.viewOnceMessage.message });
+  if (m.viewOnceMessageV2?.message) return extractAudioMessage({ message: m.viewOnceMessageV2.message });
   return null;
 }
 
@@ -421,8 +485,9 @@ async function saveNewAdmissionLead({ slotId, phone, senderName, details }) {
 // ── STAFF ASSISTANT HANDLERS (PHASE 4) ────────────────────────────────────────
 function buildStaffMenuText(senderName) {
   const info = getSchoolInfoVars();
+  const greet = getIstGreeting();
   return (
-    `Namaste *${senderName || "Sir"}*! 🎓 *${info.schoolName} Staff Assistant*\n` +
+    `${greet} *${senderName || "Sir"}*! 🎓 *${info.schoolName} Staff Assistant*\n` +
     `Aap seedha likh kar pooch sakte hain _(jaise "Class 8 attendance" ya "Aaj ka fee collection")_ ya option chunein:\n\n` +
     `1️⃣ *Aaj ki Full Attendance Report*\n` +
     `2️⃣ *Class-wise Attendance Summary*\n` +
@@ -529,25 +594,26 @@ function tryHandleStaffQuery({ slotId, chatJid, senderName, incomingText }) {
 // ── MENU BUILDERS & INSTANT DATA HANDLERS ────────────────────────────────────
 function buildMainMenuText(isRegisteredParent, parentMatch) {
   const info = getSchoolInfoVars();
+  const greet = getIstGreeting();
   if (isRegisteredParent && parentMatch) {
     const kidsLine = (parentMatch.students || [])
       .map((s) => `${s.name} (${s.className})`)
       .join(", ");
     return (
-      `Namaste *${parentMatch.parentName || "Guardian"}* ji! 🙏\n` +
+      `${greet} *${parentMatch.parentName || "Guardian"}* ji! 🙏\n` +
       `*${info.schoolName}* Smart Assistant me swagat hai.\n` +
       (kidsLine ? `👶 Student: *${kidsLine}*\n\n` : "\n") +
       `Kripya ek option number bhejein *(1 se 5)*, voice note bhejein, ya sawal likhein:\n\n` +
-      `1️⃣ *Aaj ki Attendance & Homework*\n` +
-      `2️⃣ *Fee Details, Dues & Receipt Link*\n` +
+      `1️⃣ *Attendance, Homework & Exam Marks*\n` +
+      `2️⃣ *Fee Details, Dues & Paid Receipts*\n` +
       `3️⃣ *School Notice Board & Chhutti*\n` +
-      `4️⃣ *Gate Pass, Admit Card & Portal*\n` +
+      `4️⃣ *Exam Result, Timetable & Bus Info*\n` +
       `5️⃣ *Sir se Personal Baat* _(Bot 2 ghante pause hoga)_`
     );
   }
 
   return (
-    `Namaste! 🙏 *${info.schoolName}* (${info.address}) me aapka swagat hai.\n\n` +
+    `${greet}! 🙏 *${info.schoolName}* (${info.address}) me aapka swagat hai.\n\n` +
     `Kripya ek option number bhejein *(1 se 4)*, voice note bhejein, ya sawal likhein:\n\n` +
     `1️⃣ *Naya Admission & Fees Jankari*\n` +
     `2️⃣ *Classes, Timing & Bus Jankari*\n` +
@@ -576,6 +642,45 @@ function buildNoticesBlock() {
   return lines.join("\n\n");
 }
 
+function buildFeeChartLines() {
+  const rows = Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
+  return rows
+    .map(
+      (r) =>
+        `• *${r.className}*: Monthly Tuition *₹${r.tuitionFee || 0}* | Reg ₹${r.registrationFee || 0} | Exam ₹${r.examFee || 0} | Kit/Dev ₹${(r.diaryKitTotal || 0) + (r.developmentCharge || 0)}`
+    )
+    .join("\n");
+}
+
+function buildBusRoutesLines() {
+  if (!Array.isArray(syncedBusRoutes) || syncedBusRoutes.length === 0) {
+    return "• Bus / Van Facility: Nazdeeki sabhi gramon ke liye upalabdh hai (apna gaon likhein).";
+  }
+  return syncedBusRoutes
+    .slice(0, 6)
+    .map(
+      (r) =>
+        `• *${r.routeName || r.busNumber}*${r.monthlyFee ? ` (₹${r.monthlyFee}/mo)` : ""}` +
+        `${r.driverName ? ` — Driver: ${r.driverName}${r.driverPhone ? ` (${r.driverPhone})` : ""}` : ""}` +
+        `${Array.isArray(r.stops) && r.stops.length > 0 ? `\n  Stops: ${r.stops.join(", ")}` : ""}`
+    )
+    .join("\n");
+}
+
+function buildExamTimetablesLines() {
+  if (!Array.isArray(syncedExamTimetables) || syncedExamTimetables.length === 0) {
+    return "";
+  }
+  return syncedExamTimetables
+    .slice(0, 4)
+    .map(
+      (t) =>
+        `• *${t.examName}* (${t.className}): ${t.examStartDate || ""} se ${t.examEndDate || ""}` +
+        `${Array.isArray(t.subjects) && t.subjects.length > 0 ? `\n  ${t.subjects.join(" | ")}` : ""}`
+    )
+    .join("\n");
+}
+
 function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, parentMatch }) {
   const info = getSchoolInfoVars();
   const chatKey = `${slotId}:${chatJid}`;
@@ -584,32 +689,42 @@ function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, pa
     const students = Array.isArray(parentMatch.students) ? parentMatch.students : [];
     if (choice === 1) {
       const details = students
-        .map(
-          (s) =>
+        .map((s) => {
+          const hwLines = Array.isArray(s.homeworkList) && s.homeworkList.length > 0
+            ? s.homeworkList.map((h) => `    - ${h}`).join("\n")
+            : `    - ${s.latestHomework || "Aaj koi naya homework darj nahi hai"}`;
+          return (
             `• *${s.name}* (${s.className}${s.rollNo ? `, Roll ${s.rollNo}` : ""})\n` +
-            `  📋 Aaj ki Attendance: *${s.todayAttendance || "App par dekhein"}*\n` +
-            `  📚 Homework: *${s.latestHomework || "Aaj ka naya homework portal par dekhein"}*`
-        )
+            `  📋 *Aaj ki Attendance:* ${s.todayAttendance || "Mark nahi hui"}\n` +
+            (s.monthlyAttendanceSummary ? `  📆 *Monthly:* ${s.monthlyAttendanceSummary}\n` : "") +
+            `  📚 *Homework:*\n${hwLines}` +
+            (s.latestExamResult ? `\n  🏆 *Latest Exam:* ${s.latestExamResult}` : "")
+          );
+        })
         .join("\n\n");
       return (
-        `${details || "Student details synced nahi hain."}\n\n` +
-        `📱 Poori report ke liye app kholein: ${info.portalUrl}\n` +
-        `_Main Menu ke liye *0* bhejein._`
+        `${details || "Student details abhi app se sync nahi hui hain."}\n\n` +
+        `_Kisi aur jankari ke liye seedha sawal likhein, ya Menu ke liye *0* bhejein._`
       );
     }
 
     if (choice === 2) {
       const feeLines = students
-        .map(
-          (s) =>
-            `• *${s.name}* (${s.className}): *${s.feeStatus || "App me Fee section dekhein"}*` +
-            (s.latestReceiptInfo ? `\n  🧾 Last Receipt: ${s.latestReceiptInfo}` : "")
-        )
-        .join("\n");
+        .map((s) => {
+          const receipts = Array.isArray(s.recentReceipts) && s.recentReceipts.length > 0
+            ? s.recentReceipts.map((r) => `    - ${r}`).join("\n")
+            : s.latestReceiptInfo
+            ? `    - ${s.latestReceiptInfo}`
+            : "    - Koi haal ki receipt record nahi mili";
+          return (
+            `• *${s.name}* (${s.className}): *${s.feeStatus || "Fee clear ✓"}*\n` +
+            `  🧾 *Recent Paid Receipts:*\n${receipts}`
+          );
+        })
+        .join("\n\n");
       return (
-        `💳 *Fee Summary & Receipt Download:*\n${feeLines}\n\n` +
-        `📄 Official PDF Fee Receipt aur Online Payment ke liye Parent Portal kholein:\n👉 ${info.portalUrl}\n` +
-        `Office Contact: ${info.contact}\n\n` +
+        `💳 *Live Fee Details & Paid Receipts:*\n${feeLines}\n\n` +
+        `Office Contact: ${info.contact} _(PDF slip ke liye: ${info.portalUrl})_\n` +
         `_Main Menu ke liye *0* bhejein._`
       );
     }
@@ -619,11 +734,19 @@ function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, pa
     }
 
     if (choice === 4) {
+      const resultLines = students
+        .map(
+          (s) =>
+            `• *${s.name}* (${s.className}):` +
+            `\n  🏆 *Exam Marks:* ${s.latestExamResult || "Abhi koi exam marks darj nahi hain"}` +
+            (s.busInfo ? `\n  🚌 *Transport:* ${s.busInfo}` : "")
+        )
+        .join("\n\n");
+      const ttLines = buildExamTimetablesLines();
       return (
-        `🪪 *Parent App, Gate Pass & Admit Card:*\n` +
-        `• Portal Login: 👉 ${info.portalUrl}\n` +
-        `• *Fee Receipt / Admit Card / Result PDF*: App me login karke sidha download kar sakte hain.\n` +
-        `• *Digital Gate Pass*: Early Pickup pass aur 4-digit OTP + Face Match wahin milega.\n\n` +
+        `📝 *Exam Result, Timetable & Transport Info:*\n${resultLines}` +
+        (ttLines ? `\n\n📅 *Upcoming Exam Timetable:*\n${ttLines}` : "") +
+        `\n\n_(Gate Pass OTP / Admit Card PDF ke liye: ${info.portalUrl})_\n` +
         `_Main Menu ke liye *0* bhejein._`
       );
     }
@@ -631,6 +754,10 @@ function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, pa
     if (choice === 5) {
       const pauseMs = Math.max(5, Number(liveConfig.humanPauseMinutes || 120)) * 60 * 1000;
       humanPausedUntil.set(chatKey, Date.now() + pauseMs);
+      const statusNote = getActiveSirStatusNote();
+      if (statusNote) {
+        return `Theek hai *${parentMatch.parentName || "ji"}*! 👍 ${statusNote}\n\nMain pause ho raha hoon — aap apna message yahin likh sakte hain.`;
+      }
       return `Theek hai *${parentMatch.parentName || "ji"}*! 👍 Main ab pause ho raha hoon — thodi der me Sir khud aapse baat karenge.`;
     }
     return null;
@@ -642,25 +769,25 @@ function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, pa
       awaitingLeadCapture.set(chatKey, { at: Date.now() });
     }
     return (
-      `🎓 *Naya Admission & Fees Jankari — ${info.schoolName}*\n` +
-      `• Classes: *Nursery se Class 10* (CBSE Pattern)\n` +
-      `• Online Admission Form: 👉 ${info.portalUrl}\n` +
-      `• Office Contact: *${info.contact}*\n\n` +
+      `🎓 *Naya Admission & Class-wise Fee Chart — ${info.schoolName}*\n` +
+      `• Classes: *Nursery se Class 10* (CBSE Pattern)\n\n` +
+      `${buildFeeChartLines()}\n\n` +
+      `• Office Contact: *${info.contact}*\n` +
       (liveConfig.leadCaptureEnabled !== false
-        ? `✍️ *Callback ke liye:* Apna *Naam, Bachche ki Class aur Gaon* ek message me likh kar bhejein — hamari team aapko call karegi!\n`
+        ? `\n✍️ *Admission Callback ke liye:* Apna *Naam, Bachche ki Class aur Gaon* likh kar bhejein — hamari team aapko call karegi!\n`
         : "") +
-      `_Main Menu ke liye *0* bhejein._`
+      `_(Online Form: ${info.portalUrl} | Main Menu: *0*)_`
     );
   }
 
   if (choice === 2) {
-    const noticeText = liveConfig.liveNotice ? `\n📌 *Notice:* ${liveConfig.liveNotice}\n` : "";
+    const noticeBlock = buildNoticesBlock();
     return (
-      `🏫 *Classes, Timing & Bus Jankari:*\n` +
-      `• Classes: Nursery, LKG, UKG, aur Class 1 se 10 tak.\n` +
-      `• Bus / Van Facility: Nazdeeki sabhi gramon ke liye upalabdh hai (apna gaon ka naam likhein).\n` +
-      `• Online Info & Website: ${info.portalUrl}${noticeText}\n\n` +
-      `_Main Menu ke liye *0* bhejein, ya apna gaon/class likh kar poochhein._`
+      `🏫 *Classes, Bus Routes & Notices — ${info.schoolName}*\n` +
+      `• *Classes:* Nursery, LKG, UKG aur Class 1 se 10 tak (CBSE Pattern)\n\n` +
+      `🚌 *School Bus / Van Routes:*\n${buildBusRoutesLines()}\n\n` +
+      `${noticeBlock}\n\n` +
+      `_Apne gaon ya kisi class ke baare me poochhne ke liye likhein, ya Menu ke liye *0* bhejein._`
     );
   }
 
@@ -679,10 +806,88 @@ function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, pa
     const pauseMs = Math.max(5, Number(liveConfig.humanPauseMinutes || 120)) * 60 * 1000;
     humanPausedUntil.set(chatKey, Date.now() + pauseMs);
     awaitingLeadCapture.delete(chatKey);
+    const statusNote = getActiveSirStatusNote();
+    if (statusNote) {
+      return `Bilkul ji! 👍 ${statusNote}\n\nMaine AI Bot ko pause kar diya hai — aap apna message chhod dein, free hote hi Sir baat karenge.`;
+    }
     return `Bilkul ji! 👍 Maine AI Bot ko ab pause kar diya hai — thodi der me Sir khud aapse personal baat karenge.`;
   }
 
   return null;
+}
+
+// ── SIR LIVE STATUS & DAILY ROUTINE CHART HELPERS ─────────────────────────────
+function getIstTimeSummary() {
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      weekday: "long",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true });
+  }
+}
+
+function getActiveSirStatusNote() {
+  const st = liveConfig.sirLiveStatus || { mode: "AUTO", customText: "", untilMs: 0 };
+  if (!st || st.mode === "AUTO") return "";
+  if (Number(st.untilMs || 0) > 0 && Date.now() > Number(st.untilMs)) {
+    liveConfig.sirLiveStatus = { mode: "AUTO", customText: "", untilMs: 0 };
+    return "";
+  }
+  const remMin = Number(st.untilMs || 0) > Date.now()
+    ? Math.max(1, Math.round((Number(st.untilMs) - Date.now()) / 60000))
+    : 0;
+  const remTag = remMin > 0 ? ` (~${remMin} min)` : "";
+  if (st.mode === "DRIVING") {
+    return st.customText || `Sir abhi gaadi chala rahe hain (Driving Mode${remTag}) — safe pahunch kar call ya reply karenge.`;
+  }
+  if (st.mode === "CLASS") {
+    return st.customText || `Sir abhi class le rahe hain${remTag} — class khatam hote hi free hokar baat karenge.`;
+  }
+  if (st.mode === "MEETING") {
+    return st.customText || `Sir abhi meeting me busy hain${remTag} — free hote hi reply karenge.`;
+  }
+  if (st.mode === "BUSY") {
+    return st.customText || `Sir abhi kisi zaroori kaam me busy hain${remTag} — free hote hi baat karenge.`;
+  }
+  return st.customText || "";
+}
+
+async function persistRoutineAndStatusToSupabase(patch = {}) {
+  if (!supabase || !SCHOOL_ID) return;
+  try {
+    const cfgPath = `schools/${SCHOOL_ID}/whatsapp_bot_config/main`;
+    const { data: existingRow } = await supabase
+      .from("kv_documents")
+      .select("data")
+      .eq("path", cfgPath)
+      .maybeSingle();
+    const prevData = (existingRow?.data && typeof existingRow.data === "object") ? existingRow.data : {};
+    const nextData = {
+      ...prevData,
+      id: "main",
+      schoolId: SCHOOL_ID,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    await supabase.from("kv_documents").upsert(
+      {
+        path: cfgPath,
+        collection_path: `schools/${SCHOOL_ID}/whatsapp_bot_config`,
+        doc_id: "main",
+        school_id: SCHOOL_ID,
+        data: nextData,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "path" }
+    );
+  } catch (err) {
+    console.warn("[Bot] Persist routine/status warning:", err?.message || err);
+  }
 }
 
 // ── SUPABASE LIVE CONFIG & PARENT DIRECTORY SYNC ──────────────────────────────
@@ -707,6 +912,23 @@ async function refreshSchoolConfigFromSupabase() {
 
     if (cfgRes?.data?.data && typeof cfgRes.data.data === "object") {
       const d = cfgRes.data.data;
+      const nextSlots = {};
+      for (const id of ALL_SLOT_IDS) {
+        const key = String(id);
+        const defaultEnabled = id <= 2;
+        const incomingSlot = d.slots?.[key];
+        nextSlots[id] = {
+          enabled:
+            incomingSlot && typeof incomingSlot.enabled === "boolean"
+              ? incomingSlot.enabled
+              : (liveConfig.slots[id]?.enabled ?? defaultEnabled),
+          label: String(incomingSlot?.label || liveConfig.slots[id]?.label || `Number ${id}`),
+        };
+      }
+
+      const incomingStatus =
+        d.sirLiveStatus && typeof d.sirLiveStatus === "object" ? d.sirLiveStatus : null;
+
       liveConfig = {
         ...liveConfig,
         enabled: d.enabled !== false,
@@ -718,20 +940,47 @@ async function refreshSchoolConfigFromSupabase() {
         humanPauseMinutes: Number(d.humanPauseMinutes) > 0 ? Number(d.humanPauseMinutes) : 120,
         systemPrompt: String(d.systemPrompt || "").trim() || DEFAULT_SYSTEM_PROMPT,
         liveNotice: String(d.liveNotice || "").trim(),
+        dailyRoutineChart:
+          typeof d.dailyRoutineChart === "string"
+            ? d.dailyRoutineChart.trim()
+            : liveConfig.dailyRoutineChart,
+        sirLiveStatus: incomingStatus
+          ? {
+              mode: String(incomingStatus.mode || "AUTO").toUpperCase(),
+              customText: String(incomingStatus.customText || ""),
+              untilMs: Number(incomingStatus.untilMs || 0),
+            }
+          : liveConfig.sirLiveStatus,
         portalUrl: String(d.portalUrl || "https://lmps27.vercel.app").trim(),
         ignorePhones: Array.isArray(d.ignorePhones) ? d.ignorePhones : [],
         staffPhones: Array.isArray(d.staffPhones) ? d.staffPhones : [],
-        slots: {
-          1: {
-            enabled: d.slots?.["1"]?.enabled !== false,
-            label: String(d.slots?.["1"]?.label || liveConfig.slots[1].label),
-          },
-          2: {
-            enabled: d.slots?.["2"]?.enabled !== false,
-            label: String(d.slots?.["2"]?.label || liveConfig.slots[2].label),
-          },
-        },
+        slots: nextSlots,
       };
+
+      // Dynamically start newly enabled linked slots or stop disabled slots to conserve RAM
+      for (const id of ALL_SLOT_IDS) {
+        const st = slotStates[id];
+        const cfgSlot = liveConfig.slots[id];
+        if (!st || !cfgSlot) continue;
+        if (!cfgSlot.enabled || !liveConfig.enabled) {
+          if (st.sock) {
+            try {
+              st.sock.ev?.removeAllListeners?.();
+              st.sock.ws?.close?.();
+            } catch {}
+            st.sock = null;
+          }
+          st.status = "DISABLED";
+        } else if (st.status === "DISABLED") {
+          const credsFile = path.join(getSlotAuthDir(id), "creds.json");
+          if (fs.existsSync(credsFile)) {
+            st.status = "RECONNECTING";
+            scheduleSlotRestart(id, 500 + id * 300);
+          } else {
+            st.status = "STANDBY";
+          }
+        }
+      }
     }
 
     if (dirRes?.data?.data && typeof dirRes.data.data === "object") {
@@ -747,6 +996,15 @@ async function refreshSchoolConfigFromSupabase() {
       }
       if (dir.staffSummary && typeof dir.staffSummary === "object") {
         syncedStaffSummary = dir.staffSummary;
+      }
+      if (Array.isArray(dir.feeChart)) {
+        syncedFeeChart = dir.feeChart;
+      }
+      if (Array.isArray(dir.busRoutes)) {
+        syncedBusRoutes = dir.busRoutes;
+      }
+      if (Array.isArray(dir.examTimetables)) {
+        syncedExamTimetables = dir.examTimetables;
       }
     }
 
@@ -884,44 +1142,141 @@ function buildSchoolContextBlock(senderPhone10) {
     parentMatch && Array.isArray(parentMatch.students) && parentMatch.students.length > 0
   );
 
-  let dynamicContext = "";
+  const greet = getIstGreeting();
+  const istNow = getIstTimeSummary();
+  const sirStatusNote = getActiveSirStatusNote();
+  let dynamicContext = `[GREETING RULE]: Abhi ka India samay "${istNow}" aur greeting "${greet}" hai. Reply me kabhi "Namaste" mat likhna; zaroorat ho to "${greet}" se shuru karo.\n`;
+  dynamicContext += `[IMPORTANT REPLY STYLE]: Hamesha App me maujood ASLI JANKARI (fees, dues, receipt no, attendance, homework, exam marks, bus stops, notices) seedha message me likh kar jawab do. Sirf link mat bhejna.\n`;
+
+  if (sirStatusNote || liveConfig.dailyRoutineChart) {
+    dynamicContext += `\n[SIR LIVE AVAILABILITY & DAILY ROUTINE CHART — ABHI KA TIME: ${istNow}]:\n`;
+    if (sirStatusNote) {
+      dynamicContext += `• ABHI KA LIVE STATUS OVERRIDE: ${sirStatusNote}\n`;
+    }
+    if (liveConfig.dailyRoutineChart) {
+      dynamicContext += `• SIR KA DAILY ROUTINE CHART:\n${liveConfig.dailyRoutineChart}\n`;
+    }
+    dynamicContext += `(Niyam: Agar koi pooche ki Sir kahan hain, busy hain, gaadi chala rahe hain, class me hain, ya Sir se baat karni hai, to upar diye gaye ABHI KA TIME aur STATUS/CHART ke hisab se vinamrata se exact samay/reason batao.)\n`;
+  }
+
   if (liveConfig.liveNotice) {
     dynamicContext += `\n[LIVE SCHOOL NOTICE]: ${liveConfig.liveNotice}\n`;
   }
   if (Array.isArray(syncedNotices) && syncedNotices.length > 0) {
     const noticeSummary = syncedNotices
-      .slice(0, 4)
-      .map((n) => `- [${n.type || "Notice"}] ${n.title} (${n.date || ""}): ${String(n.content || "").slice(0, 140)}`)
+      .slice(0, 5)
+      .map((n) => `- [${n.type || "Notice"}] ${n.title} (${n.date || ""}): ${String(n.content || "").slice(0, 180)}`)
       .join("\n");
     dynamicContext += `\n[SYNCED NOTICE BOARD CIRCULARS]:\n${noticeSummary}\n`;
   }
 
+  const feeChartRows = Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
+  const feeChartContext = feeChartRows
+    .map(
+      (r) =>
+        `${r.className}: Tuition ₹${r.tuitionFee || 0}/mo, Reg ₹${r.registrationFee || 0}, Exam ₹${r.examFee || 0}, Diary/Kit ₹${r.diaryKitTotal || 0}, Dev ₹${r.developmentCharge || 0}, First-Time Total ₹${r.totalWithTuition || 0}`
+    )
+    .join(" | ");
+  dynamicContext += `\n[CLASS-WISE FEE CHART]: ${feeChartContext}\n`;
+
+  if (Array.isArray(syncedBusRoutes) && syncedBusRoutes.length > 0) {
+    const busText = syncedBusRoutes
+      .slice(0, 8)
+      .map(
+        (b) =>
+          `${b.routeName || b.busNumber} (Driver: ${b.driverName || "Staff"} ${b.driverPhone || ""}, Fee: ₹${b.monthlyFee || 0}/mo, Stops: ${(b.stops || []).join(", ")})`
+      )
+      .join(" | ");
+    dynamicContext += `\n[SYNCED BUS ROUTES]: ${busText}\n`;
+  }
+
+  if (Array.isArray(syncedExamTimetables) && syncedExamTimetables.length > 0) {
+    const ttText = syncedExamTimetables
+      .slice(0, 5)
+      .map((t) => `${t.examName} (${t.className}, ${t.examStartDate} to ${t.examEndDate}): ${(t.subjects || []).join("; ")}`)
+      .join(" | ");
+    dynamicContext += `\n[UPCOMING EXAM TIMETABLES]: ${ttText}\n`;
+  }
+
   if (isRegisteredParent) {
     const kidsSummary = parentMatch.students
-      .map(
-        (s) =>
-          `Student: ${s.name} | Class: ${s.className}${s.rollNo ? ` | Roll: ${s.rollNo}` : ""}${
-            s.todayAttendance ? ` | Today Attendance: ${s.todayAttendance}` : ""
-          }${s.feeStatus ? ` | Fee Status: ${s.feeStatus}` : ""}${
-            s.latestReceiptInfo ? ` | Last Receipt: ${s.latestReceiptInfo}` : ""
-          }${s.latestHomework ? ` | Homework: ${s.latestHomework}` : ""}`
-      )
+      .map((s) => {
+        const hwJoined = Array.isArray(s.homeworkList) && s.homeworkList.length > 0
+          ? s.homeworkList.join(" ; ")
+          : s.latestHomework || "";
+        const recJoined = Array.isArray(s.recentReceipts) && s.recentReceipts.length > 0
+          ? s.recentReceipts.join(" ; ")
+          : s.latestReceiptInfo || "";
+        return (
+          `Student: ${s.name} | Class: ${s.className}${s.rollNo ? ` | Roll: ${s.rollNo}` : ""}` +
+          `${s.todayAttendance ? ` | Today Attendance: ${s.todayAttendance}` : ""}` +
+          `${s.monthlyAttendanceSummary ? ` | Monthly Attendance: ${s.monthlyAttendanceSummary}` : ""}` +
+          `${s.feeStatus ? ` | Fee Status: ${s.feeStatus}` : ""}` +
+          `${recJoined ? ` | Paid Receipts: ${recJoined}` : ""}` +
+          `${hwJoined ? ` | Homework: ${hwJoined}` : ""}` +
+          `${s.latestExamResult ? ` | Latest Exam Result: ${s.latestExamResult}` : ""}` +
+          `${s.busInfo ? ` | Bus: ${s.busInfo}` : ""}`
+        );
+      })
       .join("\n  ");
     dynamicContext += `\n[VERIFIED REGISTERED PARENT DETECTED]:\nParent Name: ${
       parentMatch.parentName || "Guardian"
-    }\nEnrolled Children Live Data:\n  ${kidsSummary}\nParent Portal (PDF Receipts / Admit Card / Gate Pass): ${
-      liveConfig.portalUrl
-    }\n(Note: Parent ko unke bachche ka naam lekar vinamrata se upar diya gaya live data batayein.)\n`;
+    }\nEnrolled Children Live Data:\n  ${kidsSummary}\n(Note: Upar diya gaya saara live data parent ko seedha message me padh kar batao — link sirf tab do jab PDF download maange.)\n`;
   } else {
-    dynamicContext += `\n[VISITOR TYPE]: Unknown / New Enquiry Number (NOT in parent database). Sirf public school jankari & admission info do (${liveConfig.portalUrl}). Kisi student ka koi data mat batao.\n`;
+    dynamicContext += `\n[VISITOR TYPE]: Unknown / New Enquiry Number (NOT in parent database). Upar diye gaye CLASS-WISE FEE CHART, BUS ROUTES, aur NOTICES me se seedha jawab do. Kisi student ka private data mat batao.\n`;
   }
 
   return { dynamicContext, parentMatch, isRegisteredParent };
 }
 
+async function generateContentWithRotation({ contents, systemInstruction, temperature, maxOutputTokens }) {
+  if (geminiClients.length === 0) {
+    throw new Error("No Gemini API key configured");
+  }
+  const models = Array.from(new Set([GEMINI_MODEL, GEMINI_FALLBACK_MODEL].filter(Boolean)));
+  let lastErr = null;
+  const startIdx = geminiKeyCursor;
+
+  for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+    const modelName = models[mIdx];
+    for (let kOffset = 0; kOffset < geminiClients.length; kOffset += 1) {
+      const idx = (startIdx + kOffset) % geminiClients.length;
+      const entry = geminiClients[idx];
+      try {
+        const res = await entry.client.models.generateContent({
+          model: modelName,
+          contents,
+          config: {
+            systemInstruction,
+            temperature,
+            maxOutputTokens,
+          },
+        });
+        geminiKeyCursor = (idx + 1) % geminiClients.length;
+        return res;
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || err);
+        console.warn(`[Gemini Key ${entry.keyMask} | ${modelName}] error:`, msg.slice(0, 120));
+      }
+    }
+  }
+  throw lastErr || new Error("All Gemini keys/models failed");
+}
+
 async function generateSmartSchoolReply({ slotId, chatJid, senderPhone10, incomingText }) {
-  if (!ai) {
-    return "School AI assistant abhi configure ho raha hai. Jankari ke liye kripya school office me sampark karein.";
+  const info = getSchoolInfoVars();
+  const greet = getIstGreeting();
+  const sirStatusNote = getActiveSirStatusNote();
+  const fallbackReply =
+    `${greet}! 🙏 *${info.schoolName}* (${info.address})\n` +
+    (sirStatusNote ? `ℹ️ ${sirStatusNote}\n\n` : "") +
+    `• Classes: Nursery se Class 10 (CBSE Pattern)\n` +
+    `• Office Contact: *${info.contact}*\n\n` +
+    `_Fee Chart, Attendance, Bus ya Homework dekhne ke liye *0* bhejein._`;
+
+  if (geminiClients.length === 0) {
+    return fallbackReply;
   }
 
   const { dynamicContext } = buildSchoolContextBlock(senderPhone10);
@@ -936,31 +1291,39 @@ async function generateSmartSchoolReply({ slotId, chatJid, senderPhone10, incomi
     formattedHistory ? `\nPichhli Baatcheet:\n${formattedHistory}\n` : ""
   }\nNaya WhatsApp Message: "${incomingText}"`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: finalPrompt,
-    config: {
+  try {
+    const response = await generateContentWithRotation({
+      contents: finalPrompt,
       systemInstruction: liveConfig.systemPrompt,
       temperature: 0.35,
-      maxOutputTokens: 360,
-    },
-  });
+      maxOutputTokens: 520,
+    });
 
-  const replyText = String(response?.text || "").trim();
-  if (!replyText) return "";
+    const replyText = String(response?.text || "").trim();
+    if (!replyText) return fallbackReply;
 
-  const updatedHistory = [
-    ...history,
-    { role: "user", text: incomingText },
-    { role: "bot", text: replyText },
-  ].slice(-6);
-  chatHistoryMap.set(historyKey, updatedHistory);
+    const updatedHistory = [
+      ...history,
+      { role: "user", text: incomingText },
+      { role: "bot", text: replyText },
+    ].slice(-6);
+    chatHistoryMap.set(historyKey, updatedHistory);
 
-  return replyText;
+    return replyText;
+  } catch (err) {
+    console.warn(`[Slot ${slotId}] Gemini text reply fallback:`, err?.message || err);
+    recordDebugEvent(slotId, "GEMINI_ERROR", { error: String(err?.message || err).slice(0, 120) });
+    return fallbackReply;
+  }
 }
 
 async function generateVoiceNoteReply({ slotId, chatJid, senderPhone10, audioBuffer, mimeType }) {
-  if (!ai || !audioBuffer || audioBuffer.length === 0) return { transcript: "", reply: "" };
+  if (geminiClients.length === 0 || !audioBuffer || audioBuffer.length === 0) {
+    return {
+      transcript: "Voice Note",
+      reply: "Kripya apna sawal text me likh kar bhejein ya options ke liye *0* bhejein.",
+    };
+  }
 
   const { dynamicContext } = buildSchoolContextBlock(senderPhone10);
   const cleanMime = String(mimeType || "audio/ogg").split(";")[0].trim() || "audio/ogg";
@@ -975,42 +1338,48 @@ REPLY: <${
       : "User ke sawal ka vinamrata se chhota aur sahi jawab likho"
   }>`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: [
-      {
-        inlineData: {
-          mimeType: cleanMime,
-          data: audioBuffer.toString("base64"),
+  try {
+    const response = await generateContentWithRotation({
+      contents: [
+        {
+          inlineData: {
+            mimeType: cleanMime,
+            data: audioBuffer.toString("base64"),
+          },
         },
-      },
-      { text: instructionPrompt },
-    ],
-    config: {
+        { text: instructionPrompt },
+      ],
       systemInstruction: liveConfig.systemPrompt,
       temperature: 0.3,
-      maxOutputTokens: 380,
-    },
-  });
+      maxOutputTokens: 420,
+    });
 
-  const raw = String(response?.text || "").trim();
-  const sumMatch = raw.match(/SUMMARY:\s*([\s\S]*?)(?:\nREPLY:|$)/i);
-  const repMatch = raw.match(/REPLY:\s*([\s\S]*)$/i);
+    const raw = String(response?.text || "").trim();
+    const sumMatch = raw.match(/SUMMARY:\s*([\s\S]*?)(?:\nREPLY:|$)/i);
+    const repMatch = raw.match(/REPLY:\s*([\s\S]*)$/i);
 
-  const transcript = (sumMatch?.[1] || "Voice Note").trim();
-  const reply = (repMatch?.[1] || raw).trim();
-  if (reply.includes("__IGNORE_PERSONAL__")) {
-    return { transcript, reply: "" };
+    const transcript = (sumMatch?.[1] || "Voice Note").trim();
+    const reply = (repMatch?.[1] || raw).trim();
+    if (reply.includes("__IGNORE_PERSONAL__")) {
+      return { transcript, reply: "" };
+    }
+
+    const historyKey = `${slotId}:${chatJid}`;
+    const history = chatHistoryMap.get(historyKey) || [];
+    chatHistoryMap.set(
+      historyKey,
+      [...history, { role: "user", text: `[Voice]: ${transcript}` }, { role: "bot", text: reply }].slice(-6)
+    );
+
+    return { transcript, reply };
+  } catch (err) {
+    console.warn(`[Slot ${slotId}] Gemini voice fallback:`, err?.message || err);
+    recordDebugEvent(slotId, "GEMINI_VOICE_ERROR", { error: String(err?.message || err).slice(0, 120) });
+    return {
+      transcript: "Voice Note",
+      reply: "Aapka voice note mila! Kripya apna sawal chhote text me likhein ya options ke liye *0* bhejein.",
+    };
   }
-
-  const historyKey = `${slotId}:${chatJid}`;
-  const history = chatHistoryMap.get(historyKey) || [];
-  chatHistoryMap.set(
-    historyKey,
-    [...history, { role: "user", text: `[Voice]: ${transcript}` }, { role: "bot", text: reply }].slice(-6)
-  );
-
-  return { transcript, reply };
 }
 
 // ── BAILEYS SOCKET RUNNER PER SLOT ────────────────────────────────────────────
@@ -1201,12 +1570,25 @@ async function startWhatsAppSlot(slotId) {
     });
 
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      if (type !== "notify" || !Array.isArray(messages)) return;
+      if (!Array.isArray(messages) || messages.length === 0) return;
+      if (type !== "notify" && type !== "append") return;
 
       for (const msg of messages) {
         try {
           if (!msg?.message || !msg?.key?.remoteJid) continue;
           const chatJid = msg.key.remoteJid;
+
+          // For 'append' sync batches, only process messages received in the last 45 seconds
+          if (type === "append") {
+            const msgSec = Number(msg.messageTimestamp || 0);
+            if (!msgSec || Date.now() / 1000 - msgSec > 45) continue;
+          }
+
+          if (msg.key.id) {
+            if (processedMessageIds.has(msg.key.id)) continue;
+            processedMessageIds.add(msg.key.id);
+            setTimeout(() => processedMessageIds.delete(msg.key.id), 5 * 60 * 1000);
+          }
 
           // Rule 1: Always ignore Groups, Status broadcasts, and Channels/Newsletters
           if (
@@ -1221,15 +1603,38 @@ async function startWhatsAppSlot(slotId) {
           const chatKey = `${slotId}:${chatJid}`;
           const incomingText = extractMessageText(msg).trim();
 
-          // Rule 2: Human Takeover & Manual #on / #off Command Detection
+          // Rule 2: Human Takeover, Live Routine (#routine / #drive / #class / #busy / #free) & Manual #on Command
           if (msg.key.fromMe) {
             if (msg.key.id && botSentMessageIds.has(msg.key.id)) {
               botSentMessageIds.delete(msg.key.id);
               continue;
             }
+            const ownPhone10 = normalizePhone10(st.connectedPhone);
+            const chatPhone10 = normalizePhone10(String(chatJid).split("@")[0]);
+            const isOwnChat = Boolean(ownPhone10 && chatPhone10 && ownPhone10 === chatPhone10);
+
+            const routineConfirm = await handleSirRoutineCommand({
+              slotId,
+              incomingText,
+              phone: chatPhone10 || ownPhone10,
+            });
+            if (routineConfirm) {
+              if (isOwnChat) {
+                try {
+                  const sentConfirm = await sock.sendMessage(chatJid, { text: routineConfirm });
+                  if (sentConfirm?.key?.id) {
+                    botSentMessageIds.add(sentConfirm.key.id);
+                    setTimeout(() => botSentMessageIds.delete(sentConfirm.key.id), 5 * 60 * 1000);
+                  }
+                } catch {}
+              }
+              continue;
+            }
+
             const cmdLower = incomingText.toLowerCase();
             if (/^(#on|\/on|#resume|#bot)$/i.test(cmdLower)) {
               humanPausedUntil.delete(chatKey);
+              recordDebugEvent(slotId, "RESUMED_BY_ON");
               recordChatLog({
                 slotId,
                 phone: normalizePhone10(chatJid.split("@")[0]),
@@ -1243,24 +1648,38 @@ async function startWhatsAppSlot(slotId) {
             }
             const pauseMs = Math.max(5, Number(liveConfig.humanPauseMinutes || 120)) * 60 * 1000;
             humanPausedUntil.set(chatKey, Date.now() + pauseMs);
+            recordDebugEvent(slotId, "IGNORED_FROM_ME", { hasText: Boolean(incomingText) });
             continue;
           }
 
           const currentSlotCfg = liveConfig.slots[slotId];
           if (!liveConfig.enabled || (currentSlotCfg && currentSlotCfg.enabled === false)) {
+            recordDebugEvent(slotId, "IGNORED_DISABLED");
             continue;
           }
 
           const pausedUntil = humanPausedUntil.get(chatKey) || 0;
           if (Date.now() < pausedUntil) {
+            recordDebugEvent(slotId, "IGNORED_HUMAN_PAUSED");
             continue;
           }
 
           const senderPhone10 = await resolveSenderPhone10(sock, msg, chatJid);
           const senderName = msg.pushName || "";
 
+          // Resolve @s.whatsapp.net JID when incoming message arrived as @lid (critical for Baileys v7 sendMessage!)
+          let replyJid = chatJid;
+          if (String(chatJid).endsWith("@lid")) {
+            if (msg?.key?.remoteJidAlt && !String(msg.key.remoteJidAlt).endsWith("@lid")) {
+              replyJid = msg.key.remoteJidAlt;
+            } else if (senderPhone10 && senderPhone10.length === 10) {
+              replyJid = `91${senderPhone10}@s.whatsapp.net`;
+            }
+          }
+
           // Rule 3: Family / Friend Ignore List
           if (senderPhone10 && getIgnoreSet().has(senderPhone10)) {
+            recordDebugEvent(slotId, "IGNORED_FAMILY_LIST");
             continue;
           }
 
@@ -1281,19 +1700,37 @@ async function startWhatsAppSlot(slotId) {
 
           const sendAndTrack = async (replyText) => {
             if (!replyText) return;
-            try {
-              await sock.sendPresenceUpdate("composing", chatJid);
-            } catch {}
-            await new Promise((r) => setTimeout(r, 700));
-            try {
-              await sock.sendPresenceUpdate("paused", chatJid);
-            } catch {}
-            const sentMsg = await sock.sendMessage(chatJid, { text: replyText });
+            const targetTargets = replyJid !== chatJid ? [replyJid, chatJid] : [chatJid];
+            let sentMsg = null;
+            let sendErr = null;
+            for (const target of targetTargets) {
+              try {
+                try {
+                  await sock.sendPresenceUpdate("composing", target);
+                } catch {}
+                await new Promise((r) => setTimeout(r, 600));
+                try {
+                  await sock.sendPresenceUpdate("paused", target);
+                } catch {}
+                sentMsg = await sock.sendMessage(target, { text: replyText });
+                if (sentMsg) break;
+              } catch (err) {
+                sendErr = err;
+                console.warn(`[Slot ${slotId}] sendMessage failed for ${target}:`, err?.message || err);
+              }
+            }
+            if (!sentMsg) {
+              recordDebugEvent(slotId, "SEND_FAILED", {
+                error: String(sendErr?.message || "Unknown send error").slice(0, 120),
+              });
+              throw sendErr || new Error("sendMessage failed");
+            }
             if (sentMsg?.key?.id) {
               botSentMessageIds.add(sentMsg.key.id);
               setTimeout(() => botSentMessageIds.delete(sentMsg.key.id), 5 * 60 * 1000);
             }
             st.repliedCount += 1;
+            recordDebugEvent(slotId, "REPLIED_OK", { senderType, replyMode: liveConfig.replyMode });
           };
 
           // Rule 4: Voice Note Support (Hindi / Bhojpuri / Hinglish)
@@ -1359,8 +1796,18 @@ async function startWhatsAppSlot(slotId) {
             continue;
           }
 
-          // Rule 6: Whitelisted Principal / Director / Staff Assistant Mode (Slot 2 or Staff keyword)
+          // Rule 6: Whitelisted Principal / Director / Staff Assistant & Routine Commands
           if (isWhitelistedStaff) {
+            const routineConfirm = await handleSirRoutineCommand({
+              slotId,
+              incomingText,
+              phone: senderPhone10,
+            });
+            if (routineConfirm) {
+              await sendAndTrack(routineConfirm);
+              continue;
+            }
+
             const staffReply = tryHandleStaffQuery({
               slotId,
               chatJid,
@@ -1468,6 +1915,7 @@ async function startWhatsAppSlot(slotId) {
           // Rule 10: Smart Personal Protection Mode for non-greeting text
           const isSchoolQuery = looksLikeSchoolMessage(incomingText);
           if (liveConfig.replyMode === "SMART_PERSONAL_SAFE" && !isSchoolQuery) {
+            recordDebugEvent(slotId, "IGNORED_PERSONAL_SAFE", { senderType });
             continue;
           }
 
@@ -1503,6 +1951,86 @@ async function startWhatsAppSlot(slotId) {
   }
 }
 
+async function handleSirRoutineCommand({ slotId, incomingText, phone }) {
+  const txt = String(incomingText || "").trim();
+  if (!txt.startsWith("#")) return null;
+
+  const routineSetMatch = txt.match(/^#(?:routine|chart|schedule)\s+([\s\S]+)$/i);
+  if (routineSetMatch) {
+    const newChart = routineSetMatch[1].trim().slice(0, 1500);
+    liveConfig.dailyRoutineChart = newChart;
+    await persistRoutineAndStatusToSupabase({ dailyRoutineChart: newChart });
+    const confirm = `✅ *Daily Life Routine Chart Save Ho Gaya!*\n\n${newChart}\n\n_Ab AI isi time chart ke hisab se kisi ko bhi jawab dega. Dekhne ke liye *#mychart* bhejein._`;
+    recordChatLog({
+      slotId,
+      phone,
+      senderName: "Sir (Routine)",
+      senderType: "STAFF",
+      queryType: "ROUTINE",
+      incomingText: txt,
+      replyPreview: confirm,
+    });
+    return confirm;
+  }
+
+  if (/^#(?:mychart|showroutine|routine)$/i.test(txt)) {
+    const activeNote = getActiveSirStatusNote();
+    const chartText = liveConfig.dailyRoutineChart || "Abhi koi Daily Chart save nahi hai.";
+    return (
+      `📅 *Sir ka Live Status & Daily Chart:*\n` +
+      `• Abhi ka Status: *${activeNote || liveConfig.sirLiveStatus?.mode || "AUTO"}*\n\n` +
+      `${chartText}\n\n` +
+      `_Badalne ke liye likhein: *#routine 8-9 Drive, 9-12 Class, 4-7 Free* | Turant status: *#drive*, *#class*, *#busy 30*, *#free*_`
+    );
+  }
+
+  const modeMatch = txt.match(/^#(drive|driving|class|meeting|busy)(?:\s+(\d{1,3}))?(?:\s+([\s\S]+))?$/i);
+  if (modeMatch) {
+    const rawKey = modeMatch[1].toUpperCase();
+    const mode = rawKey === "DRIVING" ? "DRIVING" : rawKey;
+    const mins = Math.min(480, Math.max(5, Number(modeMatch[2] || 60)));
+    const customText = String(modeMatch[3] || "").trim();
+    const nextStatus = {
+      mode,
+      customText,
+      untilMs: Date.now() + mins * 60 * 1000,
+    };
+    liveConfig.sirLiveStatus = nextStatus;
+    await persistRoutineAndStatusToSupabase({ sirLiveStatus: nextStatus });
+    const note = getActiveSirStatusNote();
+    const confirm = `✅ *Status ON (${mode} — ${mins} min):*\n${note}\n\n_Wapas normal karne ke liye *#free* likhein._`;
+    recordChatLog({
+      slotId,
+      phone,
+      senderName: "Sir (Status)",
+      senderType: "STAFF",
+      queryType: "STATUS",
+      incomingText: txt,
+      replyPreview: confirm,
+    });
+    return confirm;
+  }
+
+  if (/^#(?:free|auto)$/i.test(txt)) {
+    const nextStatus = { mode: "AUTO", customText: "", untilMs: 0 };
+    liveConfig.sirLiveStatus = nextStatus;
+    await persistRoutineAndStatusToSupabase({ sirLiveStatus: nextStatus });
+    const confirm = `🟢 *Sir Status: FREE / AUTO*\nAb Bot aapke Daily Routine Chart & School rules ke hisab se jawab dega.`;
+    recordChatLog({
+      slotId,
+      phone,
+      senderName: "Sir (Status)",
+      senderType: "STAFF",
+      queryType: "STATUS",
+      incomingText: txt,
+      replyPreview: confirm,
+    });
+    return confirm;
+  }
+
+  return null;
+}
+
 // ── EXPRESS SERVER & QR DASHBOARD ─────────────────────────────────────────────
 const app = express();
 app.use(express.json({ limit: "4mb" }));
@@ -1521,37 +2049,42 @@ function checkPin(req, res) {
 }
 
 app.get("/", (_req, res) => {
+  const slotsJson = {};
+  for (const id of ALL_SLOT_IDS) {
+    slotsJson[id] = {
+      enabled: liveConfig.slots[id]?.enabled !== false,
+      label: liveConfig.slots[id]?.label || `Number ${id}`,
+      status: slotStates[id].status,
+      phone: slotStates[id].connectedPhone || null,
+      repliedCount: slotStates[id].repliedCount,
+      voiceCount: slotStates[id].voiceCount,
+    };
+  }
   res.json({
     ok: true,
-    service: "SCHOOL+ 2-Number WhatsApp AI Bot (Baileys v7 + Voice + Menu + Leads + Hybrid Link)",
-    version: "2.5.0",
+    service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Routine + Multi-Key)`,
+    version: "2.8.0",
+    maxSlots: MAX_SLOTS,
+    hasGeminiKey: geminiClients.length > 0,
+    geminiKeyCount: geminiClients.length,
     model: GEMINI_MODEL,
+    fallbackModel: GEMINI_FALLBACK_MODEL,
     schoolId: SCHOOL_ID,
     enabled: liveConfig.enabled,
     replyMode: liveConfig.replyMode,
     autoMenuOnHi: liveConfig.autoMenuOnHi,
     voiceNoteEnabled: liveConfig.voiceNoteEnabled,
     leadCaptureEnabled: liveConfig.leadCaptureEnabled,
+    sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
+    hasDailyRoutineChart: Boolean(liveConfig.dailyRoutineChart),
     parentsSynced: Object.keys(parentDirectory).length,
     noticesSynced: syncedNotices.length,
+    feeChartSynced: syncedFeeChart.length,
+    busRoutesSynced: syncedBusRoutes.length,
+    examTimetablesSynced: syncedExamTimetables.length,
     leadsCaptured: cachedLeads.length,
     recentLogsCount: cachedChatLogs.length,
-    slots: {
-      1: {
-        label: liveConfig.slots[1]?.label,
-        status: slotStates[1].status,
-        phone: slotStates[1].connectedPhone || null,
-        repliedCount: slotStates[1].repliedCount,
-        voiceCount: slotStates[1].voiceCount,
-      },
-      2: {
-        label: liveConfig.slots[2]?.label,
-        status: slotStates[2].status,
-        phone: slotStates[2].connectedPhone || null,
-        repliedCount: slotStates[2].repliedCount,
-        voiceCount: slotStates[2].voiceCount,
-      },
-    },
+    slots: slotsJson,
   });
 });
 
@@ -1569,10 +2102,26 @@ app.get("/api/leads", (req, res) => {
   res.json({ ok: true, leads: cachedLeads });
 });
 
+app.get("/api/debug", (req, res) => {
+  if (!checkPin(req, res)) return;
+  res.json({
+    ok: true,
+    version: "2.8.0",
+    maxSlots: MAX_SLOTS,
+    hasGeminiKey: geminiClients.length > 0,
+    geminiKeyCount: geminiClients.length,
+    replyMode: liveConfig.replyMode,
+    autoMenuOnHi: liveConfig.autoMenuOnHi,
+    sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
+    events: debugEvents,
+  });
+});
+
 function buildSlotPublicState(id) {
   const st = slotStates[id];
   return {
     slotId: id,
+    enabled: liveConfig.slots[id]?.enabled !== false,
     label: liveConfig.slots[id]?.label || `Number ${id}`,
     status: st.status,
     connectedPhone: st.connectedPhone || "",
@@ -1590,24 +2139,28 @@ function buildSlotPublicState(id) {
 
 app.get("/api/qr-state", (req, res) => {
   if (!checkPin(req, res)) return;
+  const slotsPublic = {};
+  for (const id of ALL_SLOT_IDS) {
+    slotsPublic[id] = buildSlotPublicState(id);
+  }
   res.json({
     ok: true,
-    version: "2.5.0",
+    version: "2.8.0",
+    maxSlots: MAX_SLOTS,
     replyMode: liveConfig.replyMode,
+    sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
     parentsCount: Object.keys(parentDirectory).length,
     leadsCount: cachedLeads.length,
     logsCount: cachedChatLogs.length,
-    slots: {
-      1: buildSlotPublicState(1),
-      2: buildSlotPublicState(2),
-    },
+    slots: slotsPublic,
   });
 });
 
 app.post("/api/pair/:slotId", async (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
-  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+  if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
+  if (liveConfig.slots[id]) liveConfig.slots[id].enabled = true;
 
   const st = slotStates[id];
   if (st.status === "CONNECTED") {
@@ -1684,7 +2237,8 @@ app.post("/api/pair/:slotId", async (req, res) => {
 app.post("/api/reset/:slotId", async (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
-  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+  if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
+  if (liveConfig.slots[id]) liveConfig.slots[id].enabled = true;
   const st = slotStates[id];
   if (st.reconnectTimer) {
     clearTimeout(st.reconnectTimer);
@@ -1712,7 +2266,7 @@ app.post("/api/reset/:slotId", async (req, res) => {
 app.post("/api/logout/:slotId", async (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
-  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+  if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
   const st = slotStates[id];
   if (st.reconnectTimer) {
     clearTimeout(st.reconnectTimer);
@@ -1743,7 +2297,7 @@ app.post("/api/logout/:slotId", async (req, res) => {
 app.get("/api/export-session/:slotId", (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
-  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+  if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
   const localDir = getSlotAuthDir(id);
   const credsPath = path.join(localDir, "creds.json");
   if (!fs.existsSync(credsPath)) {
@@ -1772,7 +2326,8 @@ app.get("/api/export-session/:slotId", (req, res) => {
 app.post("/api/import-session/:slotId", async (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
-  if (id !== 1 && id !== 2) return res.status(400).json({ ok: false, error: "Invalid slot" });
+  if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
+  if (liveConfig.slots[id]) liveConfig.slots[id].enabled = true;
 
   const files = req.body?.files;
   if (!files || typeof files !== "object" || typeof files["creds.json"] !== "string") {
@@ -1823,13 +2378,12 @@ app.post("/api/import-session/:slotId", async (req, res) => {
 });
 
 function renderQrPageHtml(onlySlot = null, pinQuery = "") {
-  const slotsToRender = onlySlot ? [onlySlot] : [1, 2];
-  const initialData = {
-    slots: {
-      1: buildSlotPublicState(1),
-      2: buildSlotPublicState(2),
-    },
-  };
+  const slotsToRender = onlySlot ? [onlySlot] : ALL_SLOT_IDS;
+  const initialSlotsObj = {};
+  for (const id of ALL_SLOT_IDS) {
+    initialSlotsObj[id] = buildSlotPublicState(id);
+  }
+  const initialData = { slots: initialSlotsObj };
 
   const cardsHtml = slotsToRender
     .map((id) => {
@@ -1859,7 +2413,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
             <button class="btn primary" style="width:100%" onclick="downloadSession(${id})">Session File Download Karein</button>
           </div>
           <div id="slot-import-${id}" class="pairbox">
-            <div class="pairtitle" style="color:#93c5fd">Render Block Ho? Laptop/PC se Link Session Upload Karein</div>
+            <div class="pairtitle" style="color:#93c5fd">Render Block Ho? Laptop/PC / Termux Session Upload Karein</div>
             <div class="pairrow">
               <input id="import-file-${id}" type="file" accept=".json,application/json" style="font-size:11px;padding:6px"/>
               <button class="btn subtle" onclick="uploadSession(${id})">Session Upload Karein</button>
@@ -1879,11 +2433,11 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ WhatsApp AI Bot Linking (v2.5)</title>
+  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v2.8)</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
-    .wrap{max-width:920px;margin:0 auto}
+    .wrap{max-width:1180px;margin:0 auto}
     h1{font-size:20px;margin:0 0 6px}
     .meta{font-size:12px;color:#94a3b8;margin-bottom:14px}
     .tip{background:#0f172a;border:1px solid #1e3a8a;border-radius:12px;padding:10px 14px;font-size:12px;color:#bfdbfe;margin-bottom:16px;line-height:1.5}
@@ -1915,7 +2469,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ 2-Number WhatsApp AI Bot (v2.5 — Baileys v7 + Session Bridge)</h1>
+    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v2.8 — Routine + Multi-Key)</h1>
     <div class="meta" id="top-meta">Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
   }</b> · Leads: <b>${cachedLeads.length}</b> · Logs: <b>${cachedChatLogs.length}</b></div>
@@ -2141,9 +2695,10 @@ app.get("/qr", (req, res) => {
 app.get("/qr/:slotId", (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
-  if (id !== 1 && id !== 2) return res.status(400).send("Slot must be 1 or 2");
-  if (id === 2 && (slotStates[2].status === "STANDBY" || slotStates[2].status === "STARTING") && !slotStates[2].sock) {
-    void startWhatsAppSlot(2);
+  if (!slotStates[id]) return res.status(400).send(`Slot must be 1 to ${MAX_SLOTS}`);
+  if (liveConfig.slots[id]) liveConfig.slots[id].enabled = true;
+  if ((slotStates[id].status === "STANDBY" || slotStates[id].status === "STARTING" || slotStates[id].status === "DISABLED") && !slotStates[id].sock) {
+    void startWhatsAppSlot(id);
   }
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(renderQrPageHtml(id, String(req.query?.pin || "")));
@@ -2151,17 +2706,28 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v2.5] Server started on port ${PORT}`);
+  console.log(`[Bot v2.8] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length})`);
   await refreshSchoolConfigFromSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
-  void startWhatsAppSlot(1);
 
-  // Start Slot 2 at boot ONLY if already linked previously (saves Render IP from double-QR spam)
-  const slot2Creds = path.join(getSlotAuthDir(2), "creds.json");
-  if (fs.existsSync(slot2Creds)) {
-    setTimeout(() => void startWhatsAppSlot(2), 3500);
-  } else {
-    slotStates[2].status = "STANDBY";
-    slotStates[2].lastError = "Slot 2 standby par hai. Link karne ke liye niche '8-Digit Code Lein' ya 'Fresh Reset QR' dabayein.";
+  if (liveConfig.slots[1]?.enabled !== false) {
+    void startWhatsAppSlot(1);
+  }
+
+  for (const id of ALL_SLOT_IDS) {
+    if (id === 1) continue;
+    const slotCfg = liveConfig.slots[id];
+    const credsFile = path.join(getSlotAuthDir(id), "creds.json");
+    if (slotCfg?.enabled === false) {
+      slotStates[id].status = "STANDBY";
+      slotStates[id].lastError = `Slot ${id} standby par hai. Link karne ke liye Session Upload karein ya '8-Digit Code Lein' / 'Fresh Reset QR' dabayein.`;
+      continue;
+    }
+    if (fs.existsSync(credsFile)) {
+      setTimeout(() => void startWhatsAppSlot(id), (id - 1) * 2800);
+    } else {
+      slotStates[id].status = "STANDBY";
+      slotStates[id].lastError = `Slot ${id} standby par hai. Link karne ke liye '8-Digit Code Lein', 'Fresh Reset QR' ya 'Session Upload' karein.`;
+    }
   }
 });
