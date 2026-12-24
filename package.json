@@ -1,6 +1,6 @@
 {
   "name": "lmps-whatsapp-bot",
-  "version": "2.8.1",
+  "version": "2.9.0",
   "description": "Up to 5-Number Baileys v7 + Multi-Key Gemini 3.5 Flash (Auto-Model-Discovery) Smart WhatsApp AI Assistant for SCHOOL+ / Life Maker Public School",
   "main": "index.js",
   "scripts": {

@@ -35,16 +35,16 @@ const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY |
 const BOT_DASHBOARD_PIN = String(process.env.BOT_DASHBOARD_PIN || "").trim();
 
 const DEFAULT_SYSTEM_PROMPT = `Tum Life Maker Public School (Affour, Nagra, Saran) ke AI WhatsApp Assistant ho.
-Tumhara kaam parents aur new admission visitors ke sawalon ka vinamrata se seedha, sahi aur poora jawab dena hai (Hindi, Bhojpuri, Hinglish ya English — jis bhasha me sawaal ho).
+Tumhara kaam parents aur admission ke liye poochhne wale logon ke sawalon ka vinamrata se seedha, sahi aur poora jawab dena hai (Hindi, Bhojpuri, Hinglish ya English — jis bhasha me sawaal ho).
 - Classes: Nursery se Class 10 tak (CBSE pattern)
 - Admin: Nadim Sir | Principal: Shahid Khan Sir | Director: Md. Ehsan Hussain Sir
 - School Contact: 9525400122, 9835763641
 Niyam:
-1. Hamesha pehle niche context me di gayi ASLI APP JANKARI (Attendance, Pending/Paid Fee aur Receipt No., Homework, Exam Marks/Result %, Class-wise Fee Chart, Bus Routes, Exam Timetable, Notices) seedha WhatsApp message me poora likh kar batao — sirf website ya portal link mat bhejna.
+1. Hamesha pehle niche context me di gayi ASLI APP JANKARI (Attendance, Pending/Paid Fee aur Receipt No., Homework, Exam Marks/Result %, Class-wise Fee Chart, Bus Routes, Exam Timetable, Notices, Discount Policy) seedha WhatsApp message me poora likh kar batao — sirf website ya portal link mat bhejna.
 2. Portal link (https://lmps27.vercel.app) sirf tabhi aakhir me do jab user online admission form bharna chahe ya PDF receipt/admit card download maange (lekin usse pehle saari details yahin likh do).
-3. Agar unknown visitor ho to public school jankari, Class-wise Fee Chart, Bus Routes aur Notices batao — kisi doosre student ka personal data bilkul mat batao.
-4. Agar koi aisi baat pooche jo context me nahi hai (jaise special fee discount, personal complaint, ya urgent transfer), to kaho: "Is vishay par sahi jankari ke liye kripya school office me call ya visit karein (9525400122 / 9835763641)."
-5. Kabhi khud se nakli fee, date ya result mat banao. Jawab clear aur concise rakho.
+3. Agar koi visitor pooche ki kisi class me abhi kitne bachhe hain (strength/seat), to kisi student ka private data mat batao aur KABHI ye mat likhna ki "aapka number hamare database me unknown/new visitor ke roop me darj hai" — balki vinamrata se kaho ki har class me limited batch size rakha jata hai, naye admissions khule hain, aur exact seat availability ke liye school office (9525400122 / 9835763641) me call ya visit karein.
+4. Agar koi fee discount ya sibling (2-3 bachchon) ke concession ke baare me pooche, to context me diye gaye Discount Policy points batayein aur final sibling concession approval ke liye school office me call/visit karne ko kahein.
+5. Kabhi khud se nakli fee, date ya result mat banao. Jawab clear, natural aur concise rakho.
 6. Greeting me kabhi "Namaste" mat bolo — hamesha India time ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.`;
 
 const SCHOOL_TRIGGER_KEYWORDS = [
@@ -53,15 +53,35 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "admition",
   "admiton",
   "admit",
+  "dakhila",
+  "namankan",
   "fee",
   "fees",
+  "feee",
+  "tuition",
+  "tution",
+  "monthly",
+  "mahina",
+  "annual",
   "charge",
   "kharch",
   "kitna",
+  "kitni",
+  "kitne",
+  "discount",
+  "discou",
+  "discont",
+  "concession",
+  "sibling",
+  "chhoot",
+  "choot",
+  "maaf",
   "receipt",
   "rasid",
   "paisa",
+  "rupay",
   "dues",
+  "baki",
   "naam",
   "name",
   "routine",
@@ -105,15 +125,42 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "app",
   "login",
   "password",
-  "id",
+  "id card",
+  "i-card",
+  "icard",
   "card",
   "gate",
   "pass",
   "notice",
   "class",
   "nursery",
+  "nursary",
+  "nur",
   "lkg",
+  "l.k.g",
   "ukg",
+  "u.k.g",
+  "1st",
+  "2nd",
+  "3rd",
+  "4th",
+  "5th",
+  "6th",
+  "7th",
+  "8th",
+  "9th",
+  "10th",
+  "bachhe",
+  "bachche",
+  "bacche",
+  "bache",
+  "bacha",
+  "bachcha",
+  "student",
+  "students",
+  "seat",
+  "seats",
+  "vacancy",
   "tc",
   "marksheet",
   "kahan",
@@ -125,9 +172,53 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "ptm",
   "meeting",
   "collection",
+  "leave",
+  "arji",
+  "application",
+  "bimar",
+  "bukhar",
+  "tabiyat",
+  "shadi",
+  "pickup",
+  "early",
+  "shikayat",
+  "complaint",
+  "problem",
+  "issue",
+  "upi",
+  "gpay",
+  "phonepe",
+  "paytm",
+  "qr",
+  "scanner",
+  "payment",
+  "pay",
+  "screenshot",
+  "utr",
+  "transaction",
+  "transfer",
+  "timetable",
+  "period",
+  "subject",
+  "document",
+  "documents",
+  "birth",
+  "aadhar",
+  "aadhaar",
+  "photo",
+  "age",
+  "criteria",
+  "summer",
+  "winter",
+  "certificate",
+  "hostel",
+  "admit",
   "स्कूल",
   "एडमिशन",
+  "दाखिला",
   "फीस",
+  "डिस्काउंट",
+  "छूट",
   "रसीद",
   "छुट्टी",
   "बस",
@@ -136,6 +227,8 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "होमवर्क",
   "समय",
   "क्लास",
+  "बच्चे",
+  "मासिक",
 ];
 
 // ── CLIENTS ───────────────────────────────────────────────────────────────────
@@ -171,10 +264,13 @@ let liveConfig = {
   voiceNoteEnabled: true,
   leadCaptureEnabled: true,
   enableStaffAssistant: true,
+  enableAiActions: true,
   humanPauseMinutes: 120,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   liveNotice: "",
   dailyRoutineChart: "",
+  schoolFaqKnowledge: "",
+  escalationAlertPhone: "",
   sirLiveStatus: { mode: "AUTO", customText: "", untilMs: 0 },
   portalUrl: "https://lmps27.vercel.app",
   schoolName: "Life Maker Public School",
@@ -216,8 +312,14 @@ let syncedStaffSummary = null;
 let syncedFeeChart = [];
 let syncedBusRoutes = [];
 let syncedExamTimetables = [];
+let syncedHolidays = [];
+let syncedTeachers = [];
+let syncedTimetables = [];
+let syncedSchoolUpiInfo = null;
+let syncedDiscountInfo = null;
 let cachedChatLogs = [];
 let cachedLeads = [];
+let cachedActions = [];
 
 function createInitialSlotState(slotId) {
   return {
@@ -247,11 +349,13 @@ const slotStates = Object.fromEntries(
 // Memory & Safety Trackers
 const botSentMessageIds = new Set();
 const processedMessageIds = new Set();
-const humanPausedUntil = new Map(); // `${slotId}:${chatJid}` -> epochMs
-const chatHistoryMap = new Map(); // `${slotId}:${chatJid}` -> Array<{ role, text }>
-const chatMenuActiveAt = new Map(); // `${slotId}:${chatJid}` -> epochMs
-const awaitingLeadCapture = new Map(); // `${slotId}:${chatJid}` -> { at: number }
-const nonTextCooldownMap = new Map(); // `${slotId}:${chatJid}` -> epochMs
+const humanPausedUntil = new Map(); // `${slotId}:pn:${phone10}` or `${slotId}:${chatJid}` -> epochMs
+const chatHistoryMap = new Map(); // chatKey -> Array<{ role, text }>
+const chatMenuActiveAt = new Map(); // chatKey -> epochMs
+const lastBotReplyAt = new Map(); // chatKey -> epochMs
+const awaitingLeadCapture = new Map(); // chatKey -> { at: number }
+const nonTextCooldownMap = new Map(); // chatKey -> epochMs
+const sirAlertCooldownMap = new Map(); // `${phone10}:${title}` -> epochMs
 let debugEvents = [];
 
 function recordDebugEvent(slotId, reason, extra = {}) {
@@ -325,6 +429,52 @@ function looksLikeSchoolMessage(text) {
   return SCHOOL_TRIGGER_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
+function isAutomatedWhatsAppBusinessMessage(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("thank you for your message") &&
+    (lower.includes("unavailable") || lower.includes("respond as soon as possible"))
+  ) {
+    return true;
+  }
+  if (lower.includes("we're unavailable right now") || lower.includes("we are unavailable right now")) {
+    return true;
+  }
+  if (
+    (lower.includes("admissions open") || lower.includes("हार्दिक स्वागत है")) &&
+    (lower.includes("admission helpline") || lower.includes("कार्यालय समय") || lower.includes("apply online"))
+  ) {
+    return true;
+  }
+  if (raw.includes("---Life Maker Public School") || raw.includes("---life maker")) {
+    return true;
+  }
+  return false;
+}
+
+function hasManualUserContent(msg) {
+  const m = msg?.message;
+  if (!m) return false;
+  if (
+    m.reactionMessage ||
+    m.protocolMessage ||
+    m.senderKeyDistributionMessage ||
+    m.messageContextInfo && Object.keys(m).length === 1
+  ) {
+    return false;
+  }
+  return Boolean(
+    m.conversation ||
+      m.extendedTextMessage?.text ||
+      m.imageMessage ||
+      m.videoMessage ||
+      m.documentMessage ||
+      m.audioMessage
+  );
+}
+
 function extractMessageText(msg) {
   const m = msg?.message;
   if (!m) return "";
@@ -358,6 +508,34 @@ function extractAudioMessage(msg) {
   if (m.viewOnceMessage?.message) return extractAudioMessage({ message: m.viewOnceMessage.message });
   if (m.viewOnceMessageV2?.message) return extractAudioMessage({ message: m.viewOnceMessageV2.message });
   return null;
+}
+
+function extractImageMessage(msg) {
+  const m = msg?.message;
+  if (!m) return null;
+  if (m.imageMessage) return m.imageMessage;
+  if (m.ephemeralMessage?.message) return extractImageMessage({ message: m.ephemeralMessage.message });
+  if (m.viewOnceMessage?.message) return extractImageMessage({ message: m.viewOnceMessage.message });
+  if (m.viewOnceMessageV2?.message) return extractImageMessage({ message: m.viewOnceMessageV2.message });
+  return null;
+}
+
+function getIstDateStr(offsetDays = 0) {
+  try {
+    const d = new Date(Date.now() + offsetDays * 86400000);
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(d);
+    const y = parts.find((p) => p.type === "year")?.value || "2026";
+    const m = parts.find((p) => p.type === "month")?.value || "01";
+    const day = parts.find((p) => p.type === "day")?.value || "01";
+    return `${y}-${m}-${day}`;
+  } catch {
+    return new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
+  }
 }
 
 async function resolveSenderPhone10(sock, msg, chatJid) {
@@ -499,6 +677,136 @@ async function saveNewAdmissionLead({ slotId, phone, senderName, details }) {
   }
 }
 
+async function recordBotAction(action) {
+  const entry = {
+    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    status: "NEW",
+    createdAt: new Date().toISOString(),
+    ...action,
+  };
+  let screenshotCount = 0;
+  cachedActions = [entry, ...cachedActions]
+    .slice(0, 60)
+    .map((a) => {
+      if (a.screenshotBase64) {
+        screenshotCount += 1;
+        if (screenshotCount > 12) {
+          const { screenshotBase64: _drop, ...rest } = a;
+          return rest;
+        }
+      }
+      return a;
+    });
+  if (!supabase || !SCHOOL_ID) return entry;
+  try {
+    const actionsPath = `schools/${SCHOOL_ID}/whatsapp_bot_actions/main`;
+    await supabase.from("kv_documents").upsert(
+      {
+        path: actionsPath,
+        collection_path: `schools/${SCHOOL_ID}/whatsapp_bot_actions`,
+        doc_id: "main",
+        school_id: SCHOOL_ID,
+        data: {
+          id: "main",
+          schoolId: SCHOOL_ID,
+          actions: cachedActions,
+          updatedAt: new Date().toISOString(),
+        },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "path" }
+    );
+  } catch (err) {
+    console.warn("[Bot] Action persist warning:", err?.message || err);
+  }
+  return entry;
+}
+
+async function createStudentLeaveInSupabase({ student, parentPhone10, reasonType, reasonText, fromDate, toDate }) {
+  if (!supabase || !SCHOOL_ID || !student?.id) return null;
+  const cleanFrom = /^\d{4}-\d{2}-\d{2}$/.test(String(fromDate || "")) ? fromDate : getIstDateStr(0);
+  const cleanTo = /^\d{4}-\d{2}-\d{2}$/.test(String(toDate || "")) && toDate >= cleanFrom ? toDate : cleanFrom;
+  const diffDays = Math.max(
+    1,
+    Math.round((new Date(cleanTo).getTime() - new Date(cleanFrom).getTime()) / 86400000) + 1
+  );
+  const validTypes = ["SICKNESS", "WEDDING", "TRAVEL", "URGENT_WORK", "OTHER"];
+  const cleanType = validTypes.includes(String(reasonType || "").toUpperCase())
+    ? String(reasonType).toUpperCase()
+    : "OTHER";
+  const leaveId = `leave_wa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const nowIso = new Date().toISOString();
+  const payload = {
+    id: leaveId,
+    schoolId: SCHOOL_ID,
+    studentId: student.id,
+    studentName: student.name || "Student",
+    className: student.className || "",
+    rollNo: student.rollNo || "",
+    parentMobile: parentPhone10 || "",
+    reasonType: cleanType,
+    reasonText: String(reasonText || "WhatsApp Leave Application").slice(0, 300),
+    fromDate: cleanFrom,
+    toDate: cleanTo,
+    totalDays: diffDays,
+    status: "PENDING",
+    appliedAt: nowIso,
+    updatedAt: nowIso,
+  };
+  try {
+    await supabase.from("kv_documents").upsert(
+      {
+        path: `schools/${SCHOOL_ID}/student_leaves/${leaveId}`,
+        collection_path: `schools/${SCHOOL_ID}/student_leaves`,
+        doc_id: leaveId,
+        school_id: SCHOOL_ID,
+        data: payload,
+        updated_at: nowIso,
+      },
+      { onConflict: "path" }
+    );
+    return payload;
+  } catch (err) {
+    console.warn("[Bot] Leave persist warning:", err?.message || err);
+    return null;
+  }
+}
+
+async function sendSirEscalationAlert({ slotId, fromPhone10, senderName, senderType, title, summary }) {
+  if (liveConfig.enableAiActions === false) return;
+  const fallbackContactPhone = normalizePhone10(String(getSchoolInfoVars().contact || "").split(",")[0]);
+  const staffFirst = normalizePhone10(Array.isArray(liveConfig.staffPhones) ? liveConfig.staffPhones[0] : "");
+  const targetPhone10 =
+    normalizePhone10(liveConfig.escalationAlertPhone) || staffFirst || fallbackContactPhone;
+  if (!targetPhone10 || targetPhone10.length !== 10 || targetPhone10 === fromPhone10) return;
+
+  const cooldownKey = `${fromPhone10 || "unknown"}:${title}`;
+  if (Date.now() - (sirAlertCooldownMap.get(cooldownKey) || 0) < 5 * 60 * 1000) return;
+  sirAlertCooldownMap.set(cooldownKey, Date.now());
+
+  const activeSock =
+    slotStates[slotId]?.status === "CONNECTED" && slotStates[slotId]?.sock
+      ? slotStates[slotId].sock
+      : Object.values(slotStates).find((s) => s.status === "CONNECTED" && s.sock)?.sock;
+  if (!activeSock) return;
+
+  const alertText =
+    `🔔 *SCHOOL+ AI Alert — ${title}*\n` +
+    `• Sender: *${senderName || "User"}* (+91 ${fromPhone10 || "Unknown"}, ${senderType})\n` +
+    `• Detail: ${String(summary || "").slice(0, 320)}\n` +
+    `_Slot #${slotId} par aaya hai — SCHOOL+ Admin Panel → AI Actions me dekhein._`;
+
+  try {
+    const sentAlert = await activeSock.sendMessage(`91${targetPhone10}@s.whatsapp.net`, { text: alertText });
+    if (sentAlert?.key?.id) {
+      botSentMessageIds.add(sentAlert.key.id);
+      setTimeout(() => botSentMessageIds.delete(sentAlert.key.id), 5 * 60 * 1000);
+    }
+  } catch (err) {
+    console.warn(`[Slot ${slotId}] Escalation alert send warning:`, err?.message || err);
+  }
+}
+
 // ── STAFF ASSISTANT HANDLERS (PHASE 4) ────────────────────────────────────────
 function buildStaffMenuText(senderName) {
   const info = getSchoolInfoVars();
@@ -522,12 +830,13 @@ function formatStaffAttendanceReply(queryText = "") {
   const classes = Array.isArray(s.classWiseAttendance) ? s.classWiseAttendance : [];
   const lower = String(queryText || "").toLowerCase();
 
-  // Check if a specific class name/number was requested (e.g. "class 8", "8th", "nursery")
-  const classMatch = lower.match(/(?:class\s*)?(nursery|lkg|ukg|\d{1,2})(?:th|st|nd|rd)?/i);
+  // Check if a specific class name/number was requested (e.g. "class 8", "8th", "nursery", "nur")
+  const classMatch = lower.match(/(?:class\s*)?(nursery|nursary|nur|lkg|l\.k\.g|ukg|u\.k\.g|\d{1,2})(?:th|st|nd|rd)?\b/i);
   if (classMatch) {
-    const token = classMatch[1].toLowerCase();
+    let token = classMatch[1].toLowerCase().replace(/\./g, "");
+    if (token === "nur" || token === "nursary") token = "nursery";
     const matched = classes.filter((c) => {
-      const cname = String(c.className || "").toLowerCase();
+      const cname = String(c.className || "").toLowerCase().replace(/\./g, "");
       return cname === token || cname.includes(token);
     });
     if (matched.length > 0) {
@@ -535,7 +844,7 @@ function formatStaffAttendanceReply(queryText = "") {
         (c) =>
           `• *${c.className}*: Total *${c.total}* | Present *${c.present}* ✓ | Absent *${c.absent}* ✗`
       );
-      return `📋 *Class Attendance (${s.date || "Today"}):*\n${lines.join("\n")}\n\n_Menu ke liye *0* bhejein._`;
+      return `📋 *Class Attendance & Strength (${s.date || "Today"}):*\n${lines.join("\n")}\n\n_Menu ke liye *0* bhejein._`;
     }
   }
 
@@ -578,7 +887,7 @@ function formatStaffLeadsReply() {
   return `🎓 *Latest WhatsApp Admission Leads:*\n${lines.join("\n\n")}\n\n_Menu ke liye *0* bhejein._`;
 }
 
-function tryHandleStaffQuery({ slotId, chatJid, senderName, incomingText }) {
+function tryHandleStaffQuery({ slotId, chatKey, senderName, incomingText }) {
   const lower = String(incomingText || "").toLowerCase().trim();
   const choice = parseMenuOptionChoice(incomingText);
 
@@ -589,11 +898,11 @@ function tryHandleStaffQuery({ slotId, chatJid, senderName, incomingText }) {
   if (choice === 4) return formatStaffLeadsReply();
   if (choice === 5) {
     const pauseMs = Math.max(5, Number(liveConfig.humanPauseMinutes || 120)) * 60 * 1000;
-    humanPausedUntil.set(`${slotId}:${chatJid}`, Date.now() + pauseMs);
+    humanPausedUntil.set(chatKey, Date.now() + pauseMs);
     return `Theek hai *${senderName || "Sir"}*! Bot ab pause ho gaya hai. Wapas chalu karne ke liye *#on* likhein.`;
   }
 
-  if (/(attendance|present|absent|haziri|class\s*\d+|nursery|lkg|ukg)/i.test(lower)) {
+  if (/(attendance|present|absent|haziri|kitne\s*bach|total\s*student|strength|class\s*\d+|nursery|nursary|\bnur\b|lkg|ukg)/i.test(lower)) {
     return formatStaffAttendanceReply(incomingText);
   }
   if (/(collection|fee|paisa|dues|hisab|kamai|today.*fee)/i.test(lower)) {
@@ -698,9 +1007,8 @@ function buildExamTimetablesLines() {
     .join("\n");
 }
 
-function handleMenuOptionReply({ slotId, chatJid, choice, isRegisteredParent, parentMatch }) {
+function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatch }) {
   const info = getSchoolInfoVars();
-  const chatKey = `${slotId}:${chatJid}`;
 
   if (isRegisteredParent && parentMatch) {
     const students = Array.isArray(parentMatch.students) ? parentMatch.students : [];
@@ -915,8 +1223,9 @@ async function refreshSchoolConfigFromSupabase() {
     const dirPath = `schools/${SCHOOL_ID}/whatsapp_bot_directory/main`;
     const logsPath = `schools/${SCHOOL_ID}/whatsapp_bot_logs/main`;
     const leadsPath = `schools/${SCHOOL_ID}/whatsapp_bot_leads/main`;
+    const actionsPath = `schools/${SCHOOL_ID}/whatsapp_bot_actions/main`;
 
-    const [cfgRes, dirRes, logsRes, leadsRes] = await Promise.all([
+    const [cfgRes, dirRes, logsRes, leadsRes, actionsRes] = await Promise.all([
       supabase.from("kv_documents").select("data").eq("path", cfgPath).maybeSingle(),
       supabase.from("kv_documents").select("data").eq("path", dirPath).maybeSingle(),
       cachedChatLogs.length === 0
@@ -924,6 +1233,9 @@ async function refreshSchoolConfigFromSupabase() {
         : Promise.resolve(null),
       cachedLeads.length === 0
         ? supabase.from("kv_documents").select("data").eq("path", leadsPath).maybeSingle()
+        : Promise.resolve(null),
+      cachedActions.length === 0
+        ? supabase.from("kv_documents").select("data").eq("path", actionsPath).maybeSingle()
         : Promise.resolve(null),
     ]);
 
@@ -954,6 +1266,7 @@ async function refreshSchoolConfigFromSupabase() {
         voiceNoteEnabled: d.voiceNoteEnabled !== false,
         leadCaptureEnabled: d.leadCaptureEnabled !== false,
         enableStaffAssistant: d.enableStaffAssistant !== false,
+        enableAiActions: d.enableAiActions !== false,
         humanPauseMinutes: Number(d.humanPauseMinutes) > 0 ? Number(d.humanPauseMinutes) : 120,
         systemPrompt: String(d.systemPrompt || "").trim() || DEFAULT_SYSTEM_PROMPT,
         liveNotice: String(d.liveNotice || "").trim(),
@@ -961,6 +1274,14 @@ async function refreshSchoolConfigFromSupabase() {
           typeof d.dailyRoutineChart === "string"
             ? d.dailyRoutineChart.trim()
             : liveConfig.dailyRoutineChart,
+        schoolFaqKnowledge:
+          typeof d.schoolFaqKnowledge === "string"
+            ? d.schoolFaqKnowledge.trim()
+            : liveConfig.schoolFaqKnowledge,
+        escalationAlertPhone:
+          typeof d.escalationAlertPhone === "string"
+            ? normalizePhone10(d.escalationAlertPhone)
+            : liveConfig.escalationAlertPhone,
         sirLiveStatus: incomingStatus
           ? {
               mode: String(incomingStatus.mode || "AUTO").toUpperCase(),
@@ -1023,6 +1344,21 @@ async function refreshSchoolConfigFromSupabase() {
       if (Array.isArray(dir.examTimetables)) {
         syncedExamTimetables = dir.examTimetables;
       }
+      if (Array.isArray(dir.holidays)) {
+        syncedHolidays = dir.holidays;
+      }
+      if (Array.isArray(dir.teachers)) {
+        syncedTeachers = dir.teachers;
+      }
+      if (Array.isArray(dir.timetables)) {
+        syncedTimetables = dir.timetables;
+      }
+      if (dir.schoolUpiInfo && typeof dir.schoolUpiInfo === "object") {
+        syncedSchoolUpiInfo = dir.schoolUpiInfo;
+      }
+      if (dir.discountInfo && typeof dir.discountInfo === "object") {
+        syncedDiscountInfo = dir.discountInfo;
+      }
     }
 
     if (logsRes?.data?.data?.logs && Array.isArray(logsRes.data.data.logs)) {
@@ -1030,6 +1366,9 @@ async function refreshSchoolConfigFromSupabase() {
     }
     if (leadsRes?.data?.data?.leads && Array.isArray(leadsRes.data.data.leads)) {
       cachedLeads = leadsRes.data.data.leads.slice(0, 100);
+    }
+    if (actionsRes?.data?.data?.actions && Array.isArray(actionsRes.data.data.actions)) {
+      cachedActions = actionsRes.data.data.actions.slice(0, 60);
     }
   } catch (err) {
     console.warn("[Bot] Supabase config sync note:", err?.message || err);
@@ -1161,9 +1500,10 @@ function buildSchoolContextBlock(senderPhone10) {
 
   const greet = getIstGreeting();
   const istNow = getIstTimeSummary();
+  const todayIst = getIstDateStr(0);
   const sirStatusNote = getActiveSirStatusNote();
-  let dynamicContext = `[GREETING RULE]: Abhi ka India samay "${istNow}" aur greeting "${greet}" hai. Reply me kabhi "Namaste" mat likhna; zaroorat ho to "${greet}" se shuru karo.\n`;
-  dynamicContext += `[IMPORTANT REPLY STYLE]: Hamesha App me maujood ASLI JANKARI (fees, dues, receipt no, attendance, homework, exam marks, bus stops, notices) seedha message me likh kar jawab do. Sirf link mat bhejna.\n`;
+  let dynamicContext = `[GREETING RULE]: Abhi ka India samay "${istNow}" (Aaj ki tarikh: ${todayIst}) aur greeting "${greet}" hai. Reply me kabhi "Namaste" mat likhna; zaroorat ho to "${greet}" se shuru karo.\n`;
+  dynamicContext += `[IMPORTANT REPLY STYLE]: Hamesha App me maujood ASLI JANKARI (fees, dues, receipt no, attendance, homework, exam marks, bus stops, notices, holidays, timetable, teachers, rules) seedha message me likh kar jawab do. Sirf link mat bhejna.\n`;
 
   if (sirStatusNote || liveConfig.dailyRoutineChart) {
     dynamicContext += `\n[SIR LIVE AVAILABILITY & DAILY ROUTINE CHART — ABHI KA TIME: ${istNow}]:\n`;
@@ -1179,12 +1519,55 @@ function buildSchoolContextBlock(senderPhone10) {
   if (liveConfig.liveNotice) {
     dynamicContext += `\n[LIVE SCHOOL NOTICE]: ${liveConfig.liveNotice}\n`;
   }
+  if (liveConfig.schoolFaqKnowledge) {
+    dynamicContext += `\n[SCHOOL FAQ, TIMINGS, ADMISSION DOCUMENTS, UNIFORM & RULES KNOWLEDGE BASE]:\n${liveConfig.schoolFaqKnowledge.slice(0, 1800)}\n`;
+  }
   if (Array.isArray(syncedNotices) && syncedNotices.length > 0) {
     const noticeSummary = syncedNotices
       .slice(0, 5)
       .map((n) => `- [${n.type || "Notice"}] ${n.title} (${n.date || ""}): ${String(n.content || "").slice(0, 180)}`)
       .join("\n");
     dynamicContext += `\n[SYNCED NOTICE BOARD CIRCULARS]:\n${noticeSummary}\n`;
+  }
+
+  if (Array.isArray(syncedHolidays) && syncedHolidays.length > 0) {
+    const holidayText = syncedHolidays
+      .slice(0, 8)
+      .map((h) => `${h.title} (${h.startDate}${h.endDate && h.endDate !== h.startDate ? ` to ${h.endDate}` : ""}, ${h.days || 1} day)`)
+      .join(" | ");
+    dynamicContext += `\n[UPCOMING SCHOOL HOLIDAYS]: ${holidayText}\n`;
+  }
+
+  if (Array.isArray(syncedTeachers) && syncedTeachers.length > 0) {
+    const tText = syncedTeachers
+      .slice(0, 18)
+      .map((t) => `${t.name}${t.classTeacherOf ? ` (Class Teacher: ${t.classTeacherOf})` : ""}${Array.isArray(t.subjects) && t.subjects.length ? ` [${t.subjects.join(", ")}]` : ""}`)
+      .join(" | ");
+    dynamicContext += `\n[SCHOOL TEACHERS & CLASS TEACHERS]: ${tText}\n`;
+  }
+
+  if (Array.isArray(syncedTimetables) && syncedTimetables.length > 0) {
+    const parentClsSet = new Set(
+      isRegisteredParent ? (parentMatch.students || []).map((s) => String(s.className || "").toLowerCase()) : []
+    );
+    const orderedTt = [...syncedTimetables].sort((a, b) => {
+      const aMatch = parentClsSet.has(String(a.className || "").toLowerCase()) ? 0 : 1;
+      const bMatch = parentClsSet.has(String(b.className || "").toLowerCase()) ? 0 : 1;
+      return aMatch - bMatch;
+    });
+    const ttSummary = orderedTt
+      .slice(0, 6)
+      .map((tt) => {
+        const days = Object.entries(tt.schedule || {})
+          .slice(0, 3)
+          .map(([d, line]) => `${d}: ${line}`)
+          .join("; ");
+        return `${tt.className} => ${days}`;
+      })
+      .join(" || ");
+    if (ttSummary) {
+      dynamicContext += `\n[CLASS WEEKLY TIMETABLE]: ${ttSummary.slice(0, 1400)}\n`;
+    }
   }
 
   const feeChartRows = Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
@@ -1195,6 +1578,10 @@ function buildSchoolContextBlock(senderPhone10) {
     )
     .join(" | ");
   dynamicContext += `\n[CLASS-WISE FEE CHART]: ${feeChartContext}\n`;
+
+  if (syncedSchoolUpiInfo?.upiId) {
+    dynamicContext += `\n[ONLINE FEE PAYMENT / OFFICIAL UPI]: Official School UPI ID: ${syncedSchoolUpiInfo.upiId} (${syncedSchoolUpiInfo.payeeName || getSchoolInfoVars().schoolName}) | Online Fee Portal: ${syncedSchoolUpiInfo.portalUrl || getSchoolInfoVars().portalUrl}. (Agar parent online fee pay karna chahe to UPI ID batayein aur payment ke baad screenshot yahin WhatsApp par bhejne ko kahein.)\n`;
+  }
 
   if (Array.isArray(syncedBusRoutes) && syncedBusRoutes.length > 0) {
     const busText = syncedBusRoutes
@@ -1214,6 +1601,15 @@ function buildSchoolContextBlock(senderPhone10) {
       .join(" | ");
     dynamicContext += `\n[UPCOMING EXAM TIMETABLES]: ${ttText}\n`;
   }
+
+  const earlyBirdText = syncedDiscountInfo?.earlyBirdHeadline || "10 तारीख तक मासिक फीस जमा करने पर 5% OFF";
+  const siblingNote =
+    syncedDiscountInfo?.siblingNote ||
+    "2 ya 3+ bachchon (Sibling / Multi-Child) ke ek saath admission par School Management dwara special fee concession milta hai — final discount ke liye office me baat karein.";
+  const entranceNote =
+    syncedDiscountInfo?.entranceNote ||
+    "Registration fee par 40%-50% OFF (2027-28 Admission Offer) aur Online Entrance Test me achhe marks par merit scholarship uplabdh hai.";
+  dynamicContext += `\n[SCHOOL FEE DISCOUNT & SIBLING CONCESSION POLICY]:\n• Early-Bird Monthly Fee Discount: ${earlyBirdText}\n• Admission Offer & Merit: ${entranceNote}\n• Sibling / Multi-Child Discount: ${siblingNote}\n`;
 
   if (isRegisteredParent) {
     const kidsSummary = parentMatch.students
@@ -1240,7 +1636,7 @@ function buildSchoolContextBlock(senderPhone10) {
       parentMatch.parentName || "Guardian"
     }\nEnrolled Children Live Data:\n  ${kidsSummary}\n(Note: Upar diya gaya saara live data parent ko seedha message me padh kar batao — link sirf tab do jab PDF download maange.)\n`;
   } else {
-    dynamicContext += `\n[VISITOR TYPE]: Unknown / New Enquiry Number (NOT in parent database). Upar diye gaye CLASS-WISE FEE CHART, BUS ROUTES, aur NOTICES me se seedha jawab do. Kisi student ka private data mat batao.\n`;
+    dynamicContext += `\n[PUBLIC ENQUIRY GUIDELINES]:\nUpar diye gaye CLASS-WISE FEE CHART, SCHOOL FAQ/RULES, HOLIDAYS, DISCOUNT POLICY, BUS ROUTES, aur NOTICES me se vinamrata se seedha jawab do. Kisi student ka private data mat batao. KABHI bhi message me "aapka number unknown/new visitor ke roop me darj hai" ya "hamare database me nahi hai" mat likhna — seedha aur natural receptionist style me jawab do. Agar koi class me bachchon ki sankhya (seat/strength) pooche to kaho ki har class me limited seats rakhi jaati hain aur Nursery se Class 10 tak admissions khule hain; seat availability ke liye office (${getSchoolInfoVars().contact}) me call ya visit karein.\n`;
   }
 
   return { dynamicContext, parentMatch, isRegisteredParent };
@@ -1363,13 +1759,14 @@ async function generateContentWithRotation({ contents, systemInstruction, temper
   throw lastErr || new Error("All Gemini keys/models failed");
 }
 
-function buildSmartLocalKeywordFallback(senderPhone10, incomingText) {
+function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOverride = "") {
   const lower = String(incomingText || "").toLowerCase();
   const info = getSchoolInfoVars();
   const greet = getIstGreeting();
   const sirStatusNote = getActiveSirStatusNote();
   const parentMatch = senderPhone10 ? parentDirectory[senderPhone10] : null;
   const isRegisteredParent = Boolean(parentMatch && Array.isArray(parentMatch.students) && parentMatch.students.length > 0);
+  const ck = chatKeyOverride || (senderPhone10 ? `1:pn:${senderPhone10}` : "1:unknown");
 
   // If asking about Sir's availability/busy/driving/class
   if (/(sir|nadim|free|busy|driving|gaadi|class\s*me|baat\s*kar|call)/i.test(lower) && (sirStatusNote || liveConfig.dailyRoutineChart)) {
@@ -1384,22 +1781,46 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText) {
   // If registered parent asks attendance/fee/homework/result directly
   if (isRegisteredParent && parentMatch) {
     if (/(fee|dues|rasid|receipt|paisa|kitna\s*baki)/i.test(lower)) {
-      return handleMenuOptionReply({ slotId: 1, chatJid: senderPhone10, choice: 2, isRegisteredParent: true, parentMatch });
+      return handleMenuOptionReply({ chatKey: ck, choice: 2, isRegisteredParent: true, parentMatch });
     }
     if (/(attendance|present|absent|haziri|homework|diary)/i.test(lower)) {
-      return handleMenuOptionReply({ slotId: 1, chatJid: senderPhone10, choice: 1, isRegisteredParent: true, parentMatch });
+      return handleMenuOptionReply({ chatKey: ck, choice: 1, isRegisteredParent: true, parentMatch });
     }
     if (/(result|exam|marks|bus|van|timetable)/i.test(lower)) {
-      return handleMenuOptionReply({ slotId: 1, chatJid: senderPhone10, choice: 4, isRegisteredParent: true, parentMatch });
+      return handleMenuOptionReply({ chatKey: ck, choice: 4, isRegisteredParent: true, parentMatch });
     }
   }
 
+  // Sibling / Fee Discount inquiry
+  if (/(discount|discou|discont|concession|sibling|chhoot|choot|maaf|\bbachhe\b|\bbacche\b|\bbache\b)/i.test(lower) && !/(kitne\s*bach|total\s*bach)/i.test(lower)) {
+    const earlyBird = syncedDiscountInfo?.earlyBirdHeadline || "10 तारीख तक मासिक फीस जमा करने पर 5% OFF";
+    return (
+      `${greet}! 🙏 *${info.schoolName} — Fee Discount & Sibling Concession:*\n\n` +
+      `• *Sibling / Multi-Child Concession:* Ek hi parivar ke 2 ya 3+ bachchon ke admission par School Office / Admin Sir dwara special discount diya jata hai.\n` +
+      `• *Early-Bird Monthly Discount:* ${earlyBird}\n` +
+      `• *Admission Offer:* Registration fee par 40%-50% OFF + Online Entrance Test me achhe marks par merit scholarship uplabdh hai.\n\n` +
+      `Apne bachchon ki class batayein ya final discount ke liye office me call/visit karein: *${info.contact}*\n` +
+      `_Menu ke liye *0* bhejein._`
+    );
+  }
+
+  // Class strength / how many students question from visitor
+  if (/(kitne\s*bach|kitne\s*student|seat|seats|strength)/i.test(lower)) {
+    return (
+      `${greet}! 🙏 *${info.schoolName}* (${info.address})\n\n` +
+      `Hamare school me har class me limited batch size rakha jata hai taaki har bachche par dhyan diya ja sake. Nursery se Class 10 tak naye admissions khule hain.\n` +
+      `Exact seat availability ki jankari ke liye kripya school office me call ya visit karein: *${info.contact}*\n\n` +
+      `_Fee Chart dekhne ke liye *1* ya Menu ke liye *0* bhejein._`
+    );
+  }
+
   // Admission / Fee inquiry — give direct class fee match or complete fee chart!
-  if (/(admission|admition|admiton|fee|fees|charge|kharch|tuition|kitna\s*lag)/i.test(lower)) {
+  if (/(admission|admition|admiton|dakhila|namankan|fee|fees|feee|charge|kharch|tuition|tution|monthly|kitna\s*lag)/i.test(lower)) {
     const rows = Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
-    const clsNumMatch = lower.match(/(?:class\s*)?(nursery|lkg|l\.k\.g|ukg|u\.k\.g|10|9|8|7|6|5|4|3|2|1|ix|viii|vii|vi|iv|v|iii|ii|i)\b/i);
+    const clsNumMatch = lower.match(/(?:class\s*)?(nursery|nursary|nur|lkg|l\.k\.g|ukg|u\.k\.g|10|9|8|7|6|5|4|3|2|1|ix|viii|vii|vi|iv|v|iii|ii|i)\b/i);
     if (clsNumMatch) {
-      const tok = clsNumMatch[1].toLowerCase().replace(/\./g, "");
+      let tok = clsNumMatch[1].toLowerCase().replace(/\./g, "");
+      if (tok === "nur" || tok === "nursary") tok = "nursery";
       const numToRoman = { "1": "class i", "2": "class ii", "3": "class iii", "4": "class iv", "5": "class v", "6": "class vi", "7": "class vii", "8": "class viii", "9": "class ix", "10": "class x" };
       const matched = rows.find((r) => {
         const cn = String(r.className || "").toLowerCase().replace(/\./g, "");
@@ -1441,22 +1862,135 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText) {
   );
 }
 
-async function generateSmartSchoolReply({ slotId, chatJid, senderPhone10, incomingText }) {
-  const fallbackReply = buildSmartLocalKeywordFallback(senderPhone10, incomingText);
-
-  if (geminiClients.length === 0) {
-    return fallbackReply;
+async function parseAndExecuteActionTag({
+  slotId,
+  rawReplyText,
+  senderPhone10,
+  senderName,
+  senderType,
+  parentMatch,
+  isRegisteredParent,
+}) {
+  const tagRegex = /\[\[ACTION_JSON:([\s\S]*?)\]\]/i;
+  const match = String(rawReplyText || "").match(tagRegex);
+  const cleanReply = String(rawReplyText || "").replace(tagRegex, "").trim();
+  if (!match || liveConfig.enableAiActions === false) {
+    return { cleanReply, actionExecuted: false, queryTag: null };
   }
 
-  const { dynamicContext } = buildSchoolContextBlock(senderPhone10);
-  const historyKey = `${slotId}:${chatJid}`;
-  const history = chatHistoryMap.get(historyKey) || [];
+  let parsed = null;
+  try {
+    parsed = JSON.parse(match[1].trim());
+  } catch {
+    return { cleanReply, actionExecuted: false, queryTag: null };
+  }
+  if (!parsed || typeof parsed !== "object" || !parsed.type) {
+    return { cleanReply, actionExecuted: false, queryTag: null };
+  }
+
+  const actionType = String(parsed.type).toUpperCase();
+  const kids = isRegisteredParent && Array.isArray(parentMatch?.students) ? parentMatch.students : [];
+  const matchedStudent =
+    (parsed.studentName
+      ? kids.find((k) => String(k.name || "").toLowerCase().includes(String(parsed.studentName).toLowerCase()))
+      : null) || kids[0] || null;
+
+  if (actionType === "LEAVE_APPLY" && matchedStudent?.id) {
+    const savedLeave = await createStudentLeaveInSupabase({
+      student: matchedStudent,
+      parentPhone10: senderPhone10,
+      reasonType: parsed.reasonType || "OTHER",
+      reasonText: parsed.reason || parsed.summary || "WhatsApp Leave Request",
+      fromDate: parsed.fromDate || getIstDateStr(0),
+      toDate: parsed.toDate || parsed.fromDate || getIstDateStr(0),
+    });
+    if (savedLeave) {
+      await recordBotAction({
+        slotId,
+        type: "LEAVE_REQUEST",
+        phone: senderPhone10 || "Unknown",
+        senderName: parentMatch?.parentName || senderName || "Parent",
+        studentId: matchedStudent.id,
+        studentName: matchedStudent.name,
+        classId: matchedStudent.classId || "",
+        className: matchedStudent.className,
+        rollNo: matchedStudent.rollNo || "",
+        leaveFromDate: savedLeave.fromDate,
+        leaveToDate: savedLeave.toDate,
+        leaveReason: savedLeave.reasonText,
+        summary: `${matchedStudent.name} (${matchedStudent.className}) ki ${savedLeave.totalDays} din ki chhutti (${savedLeave.fromDate} se ${savedLeave.toDate}): ${savedLeave.reasonText}`,
+      });
+      await sendSirEscalationAlert({
+        slotId,
+        fromPhone10: senderPhone10,
+        senderName: parentMatch?.parentName || senderName || "Parent",
+        senderType,
+        title: "Leave Application",
+        summary: `${matchedStudent.name} (${matchedStudent.className}): ${savedLeave.fromDate} to ${savedLeave.toDate} — ${savedLeave.reasonText}`,
+      });
+      return { cleanReply, actionExecuted: true, queryTag: "LEAVE" };
+    }
+  }
+
+  if (actionType === "GATE_PASS" || actionType === "COMPLAINT" || actionType === "SIR_ALERT" || actionType === "LEAVE_APPLY") {
+    const mappedType =
+      actionType === "GATE_PASS"
+        ? "GATE_PASS"
+        : actionType === "COMPLAINT"
+        ? "COMPLAINT"
+        : actionType === "LEAVE_APPLY"
+        ? "LEAVE_REQUEST"
+        : "SIR_ALERT";
+    const summaryText = String(parsed.summary || parsed.reason || "Follow-up requested via WhatsApp").slice(0, 260);
+    await recordBotAction({
+      slotId,
+      type: mappedType,
+      phone: senderPhone10 || "Unknown",
+      senderName: parentMatch?.parentName || senderName || "User",
+      ...(matchedStudent
+        ? {
+            studentId: matchedStudent.id,
+            studentName: matchedStudent.name,
+            classId: matchedStudent.classId || "",
+            className: matchedStudent.className,
+          }
+        : {}),
+      summary: summaryText,
+    });
+    await sendSirEscalationAlert({
+      slotId,
+      fromPhone10: senderPhone10,
+      senderName: parentMatch?.parentName || senderName || "User",
+      senderType,
+      title: mappedType.replace("_", " "),
+      summary: summaryText,
+    });
+    return { cleanReply, actionExecuted: true, queryTag: mappedType };
+  }
+
+  return { cleanReply, actionExecuted: false, queryTag: null };
+}
+
+async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, senderName, senderType, incomingText }) {
+  const fallbackReply = buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKey);
+
+  if (geminiClients.length === 0) {
+    return { reply: fallbackReply, needsFollowup: false, queryTag: "AI" };
+  }
+
+  const { dynamicContext, parentMatch, isRegisteredParent } = buildSchoolContextBlock(senderPhone10);
+  const history = chatHistoryMap.get(chatKey) || [];
   const formattedHistory = history
-    .slice(-5)
+    .slice(-6)
     .map((h) => `${h.role === "user" ? "User" : "Assistant"}: ${h.text}`)
     .join("\n");
 
-  const finalPrompt = `${dynamicContext}${
+  const actionInstruction =
+    liveConfig.enableAiActions !== false
+      ? `\n[2-WAY ACTION TAGGING RULE]: Agar user (1) chhutti / leave maang raha hai, ya (2) Gate Pass / Early Pickup maang raha hai, ya (3) koi shikayat/complaint kar raha hai, ya (4) aisa zaroori kaam hai jisme Admin/Principal Sir ka personal faisla zaroori hai (jaise 3 bachchon ka special fee discount approve karna, TC lena, urgent callback), to apne normal WhatsApp jawab ke bilkul aakhir me ek line chhodkar sirf ek JSON tag likho:\n[[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT","studentName":"agar child ka naam pata ho","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"short reason","summary":"1 line Hindi/Hinglish summary for Sir"}]]\n(Samanya sawalon par ye tag MAT lagana.)`
+      : "";
+
+  const finalPrompt = `${dynamicContext}${actionInstruction}${
     formattedHistory ? `\nPichhli Baatcheet:\n${formattedHistory}\n` : ""
   }\nNaya WhatsApp Message: "${incomingText}"`;
 
@@ -1465,38 +1999,193 @@ async function generateSmartSchoolReply({ slotId, chatJid, senderPhone10, incomi
       contents: finalPrompt,
       systemInstruction: liveConfig.systemPrompt,
       temperature: 0.35,
-      maxOutputTokens: 520,
+      maxOutputTokens: 560,
     });
 
-    const replyText = String(response?.text || "").trim();
-    if (!replyText) return fallbackReply;
+    const rawReplyText = String(response?.text || "").trim();
+    if (!rawReplyText) return { reply: fallbackReply, needsFollowup: false, queryTag: "AI" };
 
+    const { cleanReply, actionExecuted, queryTag } = await parseAndExecuteActionTag({
+      slotId,
+      rawReplyText,
+      senderPhone10,
+      senderName,
+      senderType,
+      parentMatch,
+      isRegisteredParent,
+    });
+
+    const finalReply = cleanReply || fallbackReply;
     const updatedHistory = [
       ...history,
       { role: "user", text: incomingText },
-      { role: "bot", text: replyText },
+      { role: "bot", text: finalReply },
     ].slice(-6);
-    chatHistoryMap.set(historyKey, updatedHistory);
+    chatHistoryMap.set(chatKey, updatedHistory);
 
-    return replyText;
+    return {
+      reply: finalReply,
+      needsFollowup: actionExecuted,
+      queryTag: queryTag || "AI",
+    };
   } catch (err) {
     console.warn(`[Slot ${slotId}] Gemini text reply fallback:`, err?.message || err);
     recordDebugEvent(slotId, "GEMINI_ERROR", { error: String(err?.message || err).slice(0, 120) });
-    return fallbackReply;
+    return { reply: fallbackReply, needsFollowup: false, queryTag: "AI" };
   }
 }
 
-async function generateVoiceNoteReply({ slotId, chatJid, senderPhone10, audioBuffer, mimeType }) {
+async function generateImageVisionReply({
+  slotId,
+  chatKey,
+  senderPhone10,
+  senderName,
+  senderType,
+  imageBuffer,
+  mimeType,
+  caption,
+}) {
+  if (geminiClients.length === 0 || !imageBuffer || imageBuffer.length === 0) {
+    return { intent: "NONE", summary: "", reply: "" };
+  }
+  const { dynamicContext, parentMatch, isRegisteredParent } = buildSchoolContextBlock(senderPhone10);
+  const cleanMime = String(mimeType || "image/jpeg").split(";")[0].trim() || "image/jpeg";
+  const isPersonalSafe = liveConfig.replyMode === "SMART_PERSONAL_SAFE";
+
+  const instructionPrompt = `${dynamicContext}
+User ne WhatsApp par ek PHOTO / SCREENSHOT bheja hai.${caption ? ` Caption: "${caption}"` : ""}
+Dhyaan se image dekho aur bilkul isi format me jawab do:
+INTENT: <PAYMENT_PROOF | QUESTION | PERSONAL_IGNORE>
+AMOUNT: <sirf number agar fee payment screenshot hai, varna 0>
+UTR: <UPI Ref / UTR / Transaction ID agar dikhe, varna NONE>
+APP: <PhonePe / GPay / Paytm / BHIM / Bank / UPI>
+PAID_TIME: <date aur time jo receipt par dikhe, varna NONE>
+STUDENT_HINT: <caption ya image me koi bachche ka naam/class ho to likhein, varna NONE>
+SUMMARY: <1 line Hindi/Hinglish saar>
+REPLY: <${
+    isPersonalSafe
+      ? "Agar ye UPI/Fee payment screenshot hai to dhanyawad ke saath Amount + UTR likhkar confirm karein ki Office verify karke receipt bhej dega; agar school notice/book/homework/admission form ka sawal hai to helpful jawab likhein; agar bilkul personal/festival/meme/family photo hai to sirf __IGNORE_PERSONAL__ likhein"
+      : "Agar UPI screenshot hai to Amount+UTR confirm karein, agar school sawal/document hai to helpful jawab likhein"
+  }>`;
+
+  try {
+    const response = await generateContentWithRotation({
+      contents: [
+        {
+          inlineData: {
+            mimeType: cleanMime,
+            data: imageBuffer.toString("base64"),
+          },
+        },
+        { text: instructionPrompt },
+      ],
+      systemInstruction: liveConfig.systemPrompt,
+      temperature: 0.25,
+      maxOutputTokens: 480,
+    });
+
+    const raw = String(response?.text || "").trim();
+    const grab = (key) => {
+      const m = raw.match(new RegExp(`${key}:\\s*([^\\n]+)`, "i"));
+      return m ? m[1].trim() : "";
+    };
+    const repMatch = raw.match(/REPLY:\s*([\s\S]*)$/i);
+
+    const intent = grab("INTENT").toUpperCase();
+    const amountNum = Number(String(grab("AMOUNT") || "0").replace(/[^\d.]/g, "")) || 0;
+    const rawUtr = grab("UTR");
+    const utrNumber = rawUtr && rawUtr.toUpperCase() !== "NONE" ? rawUtr : "";
+    const paymentApp = grab("APP") || "UPI";
+    const paidTime = grab("PAID_TIME");
+    const studentHint = grab("STUDENT_HINT");
+    const summary = grab("SUMMARY") || caption || "WhatsApp Photo";
+    const reply = (repMatch?.[1] || "").trim();
+
+    if (intent === "PERSONAL_IGNORE" || reply.includes("__IGNORE_PERSONAL__")) {
+      return { intent: "PERSONAL_IGNORE", summary, reply: "" };
+    }
+
+    if (intent === "PAYMENT_PROOF") {
+      const kids = isRegisteredParent && Array.isArray(parentMatch?.students) ? parentMatch.students : [];
+      const matchedStudent =
+        (studentHint && studentHint.toUpperCase() !== "NONE"
+          ? kids.find((k) => String(k.name || "").toLowerCase().includes(studentHint.toLowerCase()))
+          : null) || kids[0] || null;
+      const thumbDataUrl =
+        imageBuffer.length <= 160 * 1024
+          ? `data:${cleanMime};base64,${imageBuffer.toString("base64")}`
+          : "";
+
+      await recordBotAction({
+        slotId,
+        type: "UPI_PAYMENT",
+        phone: senderPhone10 || "Unknown",
+        senderName: parentMatch?.parentName || senderName || "Parent",
+        ...(matchedStudent
+          ? {
+              studentId: matchedStudent.id,
+              studentName: matchedStudent.name,
+              classId: matchedStudent.classId || "",
+              className: matchedStudent.className,
+              rollNo: matchedStudent.rollNo || "",
+              fatherName: matchedStudent.fatherName || "",
+            }
+          : {}),
+        amount: amountNum,
+        utrNumber,
+        paidTime: paidTime && paidTime.toUpperCase() !== "NONE" ? paidTime : "",
+        paymentApp,
+        ...(thumbDataUrl ? { screenshotBase64: thumbDataUrl } : {}),
+        summary: `₹${amountNum} (${paymentApp}${utrNumber ? `, UTR: ${utrNumber}` : ""})${
+          matchedStudent ? ` — ${matchedStudent.name} (${matchedStudent.className})` : ""
+        }`,
+      });
+
+      await sendSirEscalationAlert({
+        slotId,
+        fromPhone10: senderPhone10,
+        senderName: parentMatch?.parentName || senderName || "Parent",
+        senderType,
+        title: "Fee Payment Screenshot",
+        summary: `₹${amountNum} via ${paymentApp}${utrNumber ? ` (UTR: ${utrNumber})` : ""}${
+          matchedStudent ? ` — ${matchedStudent.name} (${matchedStudent.className})` : ""
+        }. Admin Panel me 1-click approve karein.`,
+      });
+    }
+
+    if (reply) {
+      const history = chatHistoryMap.get(chatKey) || [];
+      chatHistoryMap.set(
+        chatKey,
+        [...history, { role: "user", text: `[Photo]: ${summary}` }, { role: "bot", text: reply }].slice(-6)
+      );
+    }
+
+    return { intent, summary, reply };
+  } catch (err) {
+    console.warn(`[Slot ${slotId}] Gemini vision warning:`, err?.message || err);
+    recordDebugEvent(slotId, "GEMINI_VISION_ERROR", { error: String(err?.message || err).slice(0, 120) });
+    return { intent: "ERROR", summary: "", reply: "" };
+  }
+}
+
+async function generateVoiceNoteReply({ slotId, chatKey, senderPhone10, senderName, senderType, audioBuffer, mimeType }) {
   if (geminiClients.length === 0 || !audioBuffer || audioBuffer.length === 0) {
     return {
       transcript: "Voice Note",
       reply: "Kripya apna sawal text me likh kar bhejein ya options ke liye *0* bhejein.",
+      needsFollowup: false,
     };
   }
 
-  const { dynamicContext } = buildSchoolContextBlock(senderPhone10);
+  const { dynamicContext, parentMatch, isRegisteredParent } = buildSchoolContextBlock(senderPhone10);
   const cleanMime = String(mimeType || "audio/ogg").split(";")[0].trim() || "audio/ogg";
   const isPersonalSafe = liveConfig.replyMode === "SMART_PERSONAL_SAFE";
+
+  const actionVoiceRule =
+    liveConfig.enableAiActions !== false
+      ? ` Agar voice note me chhutti/leave, gate pass ya complaint hai to REPLY ke bilkul aakhir me [[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT","studentName":"...","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"...","summary":"..."}]] lagao.`
+      : "";
 
   const instructionPrompt = `${dynamicContext}
 User ne WhatsApp par ek Voice Note (Hindi, Bhojpuri, Hinglish ya English) bheja hai. Audio ko dhyaan se suno aur niche bilkul isi format me jawab do:
@@ -1505,7 +2194,7 @@ REPLY: <${
     isPersonalSafe
       ? "Agar ye audio school/admission/fees/attendance/homework/bus/chhutti/sir se baat se juda hai to vinamrata se sahi chhota jawab likho; agar bilkul friend/personal/family baat hai to sirf __IGNORE_PERSONAL__ likho"
       : "User ke sawal ka vinamrata se chhota aur sahi jawab likho"
-  }>`;
+  }>${actionVoiceRule}`;
 
   try {
     const response = await generateContentWithRotation({
@@ -1520,7 +2209,7 @@ REPLY: <${
       ],
       systemInstruction: liveConfig.systemPrompt,
       temperature: 0.3,
-      maxOutputTokens: 420,
+      maxOutputTokens: 460,
     });
 
     const raw = String(response?.text || "").trim();
@@ -1528,25 +2217,36 @@ REPLY: <${
     const repMatch = raw.match(/REPLY:\s*([\s\S]*)$/i);
 
     const transcript = (sumMatch?.[1] || "Voice Note").trim();
-    const reply = (repMatch?.[1] || raw).trim();
-    if (reply.includes("__IGNORE_PERSONAL__")) {
-      return { transcript, reply: "" };
+    const rawReply = (repMatch?.[1] || raw).trim();
+    if (rawReply.includes("__IGNORE_PERSONAL__")) {
+      return { transcript, reply: "", needsFollowup: false };
     }
 
-    const historyKey = `${slotId}:${chatJid}`;
-    const history = chatHistoryMap.get(historyKey) || [];
+    const { cleanReply, actionExecuted } = await parseAndExecuteActionTag({
+      slotId,
+      rawReplyText: rawReply,
+      senderPhone10,
+      senderName,
+      senderType,
+      parentMatch,
+      isRegisteredParent,
+    });
+
+    const reply = cleanReply || rawReply;
+    const history = chatHistoryMap.get(chatKey) || [];
     chatHistoryMap.set(
-      historyKey,
+      chatKey,
       [...history, { role: "user", text: `[Voice]: ${transcript}` }, { role: "bot", text: reply }].slice(-6)
     );
 
-    return { transcript, reply };
+    return { transcript, reply, needsFollowup: actionExecuted };
   } catch (err) {
     console.warn(`[Slot ${slotId}] Gemini voice fallback:`, err?.message || err);
     recordDebugEvent(slotId, "GEMINI_VOICE_ERROR", { error: String(err?.message || err).slice(0, 120) });
     return {
       transcript: "Voice Note",
       reply: "Aapka voice note mila! Kripya apna sawal chhote text me likhein ya options ke liye *0* bhejein.",
+      needsFollowup: false,
     };
   }
 }
@@ -1769,17 +2469,18 @@ async function startWhatsAppSlot(slotId) {
             continue;
           }
 
-          const chatKey = `${slotId}:${chatJid}`;
+          const senderPhone10 = await resolveSenderPhone10(sock, msg, chatJid);
+          const chatKey = senderPhone10 ? `${slotId}:pn:${senderPhone10}` : `${slotId}:${chatJid}`;
           const incomingText = extractMessageText(msg).trim();
 
-          // Rule 2: Human Takeover, Live Routine (#routine / #drive / #class / #busy / #free) & Manual #on Command
+          // Rule 2: Human Takeover, Live Routine (#routine / #drive / #class / #busy / #free) & Manual #on / #pause Commands
           if (msg.key.fromMe) {
             if (msg.key.id && botSentMessageIds.has(msg.key.id)) {
               botSentMessageIds.delete(msg.key.id);
               continue;
             }
             const ownPhone10 = normalizePhone10(st.connectedPhone);
-            const chatPhone10 = normalizePhone10(String(chatJid).split("@")[0]);
+            const chatPhone10 = senderPhone10 || normalizePhone10(String(chatJid).split("@")[0]);
             const isOwnChat = Boolean(ownPhone10 && chatPhone10 && ownPhone10 === chatPhone10);
 
             const routineConfirm = await handleSirRoutineCommand({
@@ -1803,10 +2504,10 @@ async function startWhatsAppSlot(slotId) {
             const cmdLower = incomingText.toLowerCase();
             if (/^(#on|\/on|#resume|#bot)$/i.test(cmdLower)) {
               humanPausedUntil.delete(chatKey);
-              recordDebugEvent(slotId, "RESUMED_BY_ON");
+              recordDebugEvent(slotId, "RESUMED_BY_ON", { phone: chatPhone10 || "" });
               recordChatLog({
                 slotId,
-                phone: normalizePhone10(chatJid.split("@")[0]),
+                phone: chatPhone10,
                 senderName: "Sir (Manual)",
                 senderType: "STAFF",
                 queryType: "RESUME",
@@ -1815,9 +2516,29 @@ async function startWhatsAppSlot(slotId) {
               });
               continue;
             }
+
+            if (/^(#off|#pause|\/pause)$/i.test(cmdLower)) {
+              const pauseMs = Math.max(5, Number(liveConfig.humanPauseMinutes || 120)) * 60 * 1000;
+              humanPausedUntil.set(chatKey, Date.now() + pauseMs);
+              recordDebugEvent(slotId, "PAUSED_BY_CMD", { phone: chatPhone10 || "" });
+              continue;
+            }
+
+            // CRITICAL: Do NOT pause the bot if WhatsApp Business app sent an automated Greeting / Away message,
+            // or if this is a reaction / protocol / sync event with no manual content!
+            if (isAutomatedWhatsAppBusinessMessage(incomingText)) {
+              recordDebugEvent(slotId, "IGNORED_WA_BUSINESS_AUTO", {
+                preview: incomingText.slice(0, 60),
+              });
+              continue;
+            }
+            if (!hasManualUserContent(msg)) {
+              continue;
+            }
+
             const pauseMs = Math.max(5, Number(liveConfig.humanPauseMinutes || 120)) * 60 * 1000;
             humanPausedUntil.set(chatKey, Date.now() + pauseMs);
-            recordDebugEvent(slotId, "IGNORED_FROM_ME", { hasText: Boolean(incomingText) });
+            recordDebugEvent(slotId, "IGNORED_FROM_ME", { hasText: Boolean(incomingText), phone: chatPhone10 || "" });
             continue;
           }
 
@@ -1829,11 +2550,10 @@ async function startWhatsAppSlot(slotId) {
 
           const pausedUntil = humanPausedUntil.get(chatKey) || 0;
           if (Date.now() < pausedUntil) {
-            recordDebugEvent(slotId, "IGNORED_HUMAN_PAUSED");
+            recordDebugEvent(slotId, "IGNORED_HUMAN_PAUSED", { phone: senderPhone10 || "" });
             continue;
           }
 
-          const senderPhone10 = await resolveSenderPhone10(sock, msg, chatJid);
           const senderName = msg.pushName || "";
 
           // Resolve @s.whatsapp.net JID when incoming message arrived as @lid (critical for Baileys v7 sendMessage!)
@@ -1898,6 +2618,7 @@ async function startWhatsAppSlot(slotId) {
               botSentMessageIds.add(sentMsg.key.id);
               setTimeout(() => botSentMessageIds.delete(sentMsg.key.id), 5 * 60 * 1000);
             }
+            lastBotReplyAt.set(chatKey, Date.now());
             st.repliedCount += 1;
             recordDebugEvent(slotId, "REPLIED_OK", { senderType, replyMode: liveConfig.replyMode });
           };
@@ -1927,10 +2648,12 @@ async function startWhatsAppSlot(slotId) {
                   reuploadRequest: sock.updateMediaMessage,
                 }
               );
-              const { transcript, reply } = await generateVoiceNoteReply({
+              const { transcript, reply, needsFollowup } = await generateVoiceNoteReply({
                 slotId,
-                chatJid,
+                chatKey,
                 senderPhone10,
+                senderName: parentMatch?.parentName || senderName,
+                senderType,
                 audioBuffer,
                 mimeType: audioMsg.mimetype,
               });
@@ -1945,6 +2668,7 @@ async function startWhatsAppSlot(slotId) {
                   queryType: "VOICE",
                   incomingText: `[Voice Note]: ${transcript}`,
                   replyPreview: reply,
+                  needsFollowup: Boolean(needsFollowup),
                 });
               }
             } catch (voiceErr) {
@@ -1953,7 +2677,67 @@ async function startWhatsAppSlot(slotId) {
             continue;
           }
 
-          // Rule 5: Other Non-Text Media (photos/stickers without caption)
+          // Rule 5: Photo / UPI Payment Screenshot / Document Vision Reader (works with OR without caption)
+          const imageMsg = extractImageMessage(msg);
+          if (imageMsg) {
+            const shouldInspectImage =
+              liveConfig.enableAiActions !== false &&
+              geminiClients.length > 0 &&
+              (liveConfig.replyMode === "ALL_INCOMING" ||
+                isRegisteredParent ||
+                Boolean(incomingText && looksLikeSchoolMessage(incomingText)) ||
+                Date.now() - (lastBotReplyAt.get(chatKey) || 0) < 20 * 60 * 1000);
+
+            if (shouldInspectImage) {
+              const { downloadMediaMessage } = await getBaileys();
+              const imgBytes = Number(imageMsg.fileLength || 0);
+              if (typeof downloadMediaMessage === "function" && imgBytes <= 3.5 * 1024 * 1024) {
+                try {
+                  const imgBuffer = await downloadMediaMessage(
+                    msg,
+                    "buffer",
+                    {},
+                    {
+                      logger: pino({ level: "silent" }),
+                      reuploadRequest: sock.updateMediaMessage,
+                    }
+                  );
+                  const visRes = await generateImageVisionReply({
+                    slotId,
+                    chatKey,
+                    senderPhone10,
+                    senderName: parentMatch?.parentName || senderName,
+                    senderType,
+                    imageBuffer: imgBuffer,
+                    mimeType: imageMsg.mimetype,
+                    caption: incomingText,
+                  });
+                  if (visRes.intent === "PERSONAL_IGNORE") {
+                    recordDebugEvent(slotId, "IGNORED_PERSONAL_IMAGE", { senderType });
+                    continue;
+                  }
+                  if (visRes.reply) {
+                    await sendAndTrack(visRes.reply);
+                    recordChatLog({
+                      slotId,
+                      phone: senderPhone10,
+                      senderName: parentMatch?.parentName || senderName,
+                      senderType,
+                      queryType: visRes.intent === "PAYMENT_PROOF" ? "UPI_OCR" : "VISION",
+                      incomingText: `[Photo]${incomingText ? `: ${incomingText}` : ` (${visRes.summary})`}`,
+                      replyPreview: visRes.reply,
+                      needsFollowup: visRes.intent === "PAYMENT_PROOF",
+                    });
+                    continue;
+                  }
+                } catch (imgErr) {
+                  console.warn(`[Slot ${slotId}] Image vision error:`, imgErr?.message || imgErr);
+                }
+              }
+            }
+          }
+
+          // Rule 5b: Other Non-Text Media (stickers/empty docs/ignored photos without caption)
           if (!incomingText) {
             const lastAlert = nonTextCooldownMap.get(chatKey) || 0;
             if (Date.now() - lastAlert > 30 * 60 * 1000 && liveConfig.replyMode === "ALL_INCOMING") {
@@ -1979,7 +2763,7 @@ async function startWhatsAppSlot(slotId) {
 
             const staffReply = tryHandleStaffQuery({
               slotId,
-              chatJid,
+              chatKey,
               senderName: senderName || "Sir",
               incomingText,
             });
@@ -1998,15 +2782,24 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 7: Admission Lead Capture Follow-up (Visitor replied after Option 1)
+          // Rule 7: Smart Admission Lead Capture Follow-up (Only capture when message has lead/contact info, NOT when asking a school FAQ!)
           const pendingLead = awaitingLeadCapture.get(chatKey);
           const choiceNum = parseMenuOptionChoice(incomingText);
+          const looksLikeVisitorQuestion =
+            incomingText.includes("?") ||
+            /\b(kitna|kitni|kitne|kya|kab|kaise|kahan|hoga|milega|jayegi|aayegi|lagta|lagti|fee|fees|feee|tuition|tution|admission|admition|bus|van|timing|time|uniform|dress|document|documents|syllabus|book|books|discount|concession|seat|seats|holiday|chhutti|chutti|result|exam|teacher)\b/i.test(
+              incomingText
+            );
+          const hasExplicitLeadDetails = /\b(naam|name|mera|my\s*name|gaon|gaav|gram|village|father|pita|ward|beta|beti|address|pata|call\s*me|call\s*kar)\b/i.test(
+            incomingText
+          );
           if (
             pendingLead &&
             Date.now() - pendingLead.at < 20 * 60 * 1000 &&
             !isRegisteredParent &&
             choiceNum === null &&
-            !isGreetingOrMenuCommand(incomingText)
+            !isGreetingOrMenuCommand(incomingText) &&
+            (!looksLikeVisitorQuestion || hasExplicitLeadDetails)
           ) {
             awaitingLeadCapture.delete(chatKey);
             await saveNewAdmissionLead({
@@ -2014,6 +2807,14 @@ async function startWhatsAppSlot(slotId) {
               phone: senderPhone10 || chatJid.split("@")[0],
               senderName: senderName || "WhatsApp Visitor",
               details: incomingText,
+            });
+            await sendSirEscalationAlert({
+              slotId,
+              fromPhone10: senderPhone10,
+              senderName: senderName || "Visitor",
+              senderType: "VISITOR",
+              title: "New Admission Lead",
+              summary: incomingText,
             });
             const confirmMsg =
               `Dhanyawad ji! 🙏 Aapki admission enquiry School Office me darj ho gayi hai.\n` +
@@ -2036,8 +2837,7 @@ async function startWhatsAppSlot(slotId) {
           const menuAgeMs = Date.now() - (chatMenuActiveAt.get(chatKey) || 0);
           if (choiceNum !== null && (menuAgeMs < 30 * 60 * 1000 || liveConfig.autoMenuOnHi)) {
             const menuReply = handleMenuOptionReply({
-              slotId,
-              chatJid,
+              chatKey,
               choice: choiceNum,
               isRegisteredParent,
               parentMatch,
@@ -2082,19 +2882,31 @@ async function startWhatsAppSlot(slotId) {
           }
 
           // Rule 10: Smart Personal Protection Mode for non-greeting text
+          // Allow natural follow-ups within 20 minutes of a bot reply (e.g. "Discount", "3 bachhe hai")
           const isSchoolQuery = looksLikeSchoolMessage(incomingText);
-          if (liveConfig.replyMode === "SMART_PERSONAL_SAFE" && !isSchoolQuery) {
+          const hasRecentBotConversation = Date.now() - (lastBotReplyAt.get(chatKey) || 0) < 20 * 60 * 1000;
+          const isPureCasualAck = /^(ok+|okay|kk|hmm+|acha|achha|thk|thik|theek|thanks|thank\s*you|dhanyawad|shukriya|bye|good\s*(night|bye)|gn|👍+|🙏+|👌+|❤️+)$/i.test(
+            incomingText.trim()
+          );
+          if (
+            liveConfig.replyMode === "SMART_PERSONAL_SAFE" &&
+            !isSchoolQuery &&
+            !(hasRecentBotConversation && !isPureCasualAck)
+          ) {
             recordDebugEvent(slotId, "IGNORED_PERSONAL_SAFE", { senderType });
             continue;
           }
 
-          // Rule 11: Gemini AI Full Natural Answer with Live App Context
-          const aiReply = await generateSmartSchoolReply({
+          // Rule 11: Gemini AI Full Natural Answer with Live App Context + 2-Way Actions
+          const aiOutcome = await generateSmartSchoolReply({
             slotId,
-            chatJid,
+            chatKey,
             senderPhone10,
+            senderName: parentMatch?.parentName || senderName,
+            senderType,
             incomingText,
           });
+          const aiReply = typeof aiOutcome === "string" ? aiOutcome : aiOutcome?.reply;
           if (aiReply) {
             await sendAndTrack(aiReply);
             recordChatLog({
@@ -2102,9 +2914,10 @@ async function startWhatsAppSlot(slotId) {
               phone: senderPhone10,
               senderName: parentMatch?.parentName || senderName,
               senderType,
-              queryType: "AI",
+              queryType: (typeof aiOutcome === "object" && aiOutcome?.queryTag) || "AI",
               incomingText,
               replyPreview: aiReply,
+              needsFollowup: Boolean(typeof aiOutcome === "object" && aiOutcome?.needsFollowup),
             });
           }
         } catch (err) {
@@ -2231,8 +3044,8 @@ app.get("/", (_req, res) => {
   }
   res.json({
     ok: true,
-    service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Routine + Multi-Key)`,
-    version: "2.8.1",
+    service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Vision OCR + 2-Way Actions)`,
+    version: "2.9.0",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -2244,14 +3057,20 @@ app.get("/", (_req, res) => {
     autoMenuOnHi: liveConfig.autoMenuOnHi,
     voiceNoteEnabled: liveConfig.voiceNoteEnabled,
     leadCaptureEnabled: liveConfig.leadCaptureEnabled,
+    enableAiActions: liveConfig.enableAiActions,
     sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
     hasDailyRoutineChart: Boolean(liveConfig.dailyRoutineChart),
+    hasSchoolFaqKnowledge: Boolean(liveConfig.schoolFaqKnowledge),
     parentsSynced: Object.keys(parentDirectory).length,
     noticesSynced: syncedNotices.length,
     feeChartSynced: syncedFeeChart.length,
     busRoutesSynced: syncedBusRoutes.length,
     examTimetablesSynced: syncedExamTimetables.length,
+    holidaysSynced: syncedHolidays.length,
+    teachersSynced: syncedTeachers.length,
+    timetablesSynced: syncedTimetables.length,
     leadsCaptured: cachedLeads.length,
+    actionsCaptured: cachedActions.length,
     recentLogsCount: cachedChatLogs.length,
     slots: slotsJson,
   });
@@ -2271,17 +3090,23 @@ app.get("/api/leads", (req, res) => {
   res.json({ ok: true, leads: cachedLeads });
 });
 
+app.get("/api/actions", (req, res) => {
+  if (!checkPin(req, res)) return;
+  res.json({ ok: true, actions: cachedActions });
+});
+
 app.get("/api/debug", (req, res) => {
   if (!checkPin(req, res)) return;
   res.json({
     ok: true,
-    version: "2.8.1",
+    version: "2.9.0",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
     workingModel: workingGeminiModel || GEMINI_MODEL,
     replyMode: liveConfig.replyMode,
     autoMenuOnHi: liveConfig.autoMenuOnHi,
+    enableAiActions: liveConfig.enableAiActions,
     sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
     events: debugEvents,
   });
@@ -2315,12 +3140,13 @@ app.get("/api/qr-state", (req, res) => {
   }
   res.json({
     ok: true,
-    version: "2.8.1",
+    version: "2.9.0",
     maxSlots: MAX_SLOTS,
     replyMode: liveConfig.replyMode,
     sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
     parentsCount: Object.keys(parentDirectory).length,
     leadsCount: cachedLeads.length,
+    actionsCount: cachedActions.length,
     logsCount: cachedChatLogs.length,
     slots: slotsPublic,
   });
