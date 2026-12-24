@@ -19,8 +19,9 @@ async function getBaileys() {
 const PORT = Number(process.env.PORT || 3000);
 const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
 const GEMINI_API_KEYS_RAW = String(process.env.GEMINI_API_KEYS || "").trim();
-const GEMINI_MODEL = String(process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
-const GEMINI_FALLBACK_MODEL = String(process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash-lite").trim();
+const GEMINI_MODEL = String(process.env.GEMINI_MODEL || "gemini-3.5-flash").trim();
+const GEMINI_FALLBACK_MODEL = String(process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite").trim();
+const GEMINI_EXTRA_MODELS = ["gemini-helium", "gemini-4-hydrogen", "gemini-2.5-flash"];
 const MAX_SLOTS = Math.min(5, Math.max(1, Number(process.env.MAX_SLOTS || 5)));
 const ALL_SLOT_IDS = Array.from({ length: MAX_SLOTS }, (_, i) => i + 1);
 const SCHOOL_ID = String(process.env.SCHOOL_ID || "MySyHGP5AguNdisdPKRu").trim();
@@ -49,13 +50,25 @@ Niyam:
 const SCHOOL_TRIGGER_KEYWORDS = [
   "school",
   "admission",
+  "admition",
+  "admiton",
   "admit",
   "fee",
   "fees",
+  "charge",
+  "kharch",
+  "kitna",
   "receipt",
   "rasid",
   "paisa",
   "dues",
+  "naam",
+  "name",
+  "routine",
+  "chart",
+  "busy",
+  "driving",
+  "gaadi",
   "timing",
   "time",
   "kab",
@@ -140,10 +153,14 @@ const GEMINI_KEY_LIST = Array.from(
   )
 );
 const geminiClients = GEMINI_KEY_LIST.map((key) => ({
+  rawKey: key,
   keyMask: `${key.slice(0, 6)}...${key.slice(-4)}`,
   client: new GoogleGenAI({ apiKey: key }),
+  discoveredModels: [],
+  discoveredAt: 0,
 }));
 let geminiKeyCursor = 0;
+let workingGeminiModel = "";
 const ai = geminiClients[0]?.client || null;
 
 // ── RUNTIME STATE ─────────────────────────────────────────────────────────────
@@ -287,7 +304,7 @@ function isGreetingOrMenuCommand(text) {
     .replace(/[^\p{L}\p{N}\s]/gu, "")
     .trim();
   if (!cleaned) return false;
-  return /^(hi+|hii+|hello+|hey+|hlo+|namaste|namaskar|pranam|salam|assalam\s*alaikum|assalamualaikum|good\s*(morning|afternoon|evening)|menu|start|help|madad|0)(\s+(sir|ji|madam|mam|school|bot))?$/i.test(
+  return /^(hi+|hii+|hello+|hey+|hlo+|namaste|namaskar|pranam|salam|assalam\s*alaikum|assalamualaikum|good\s*(morning|afternoon|evening)|menu|manu|meenu|start|help|madad|0)(\s+(sir|ji|madam|mam|school|bot))?$/i.test(
     cleaned
   );
 }
@@ -1229,51 +1246,203 @@ function buildSchoolContextBlock(senderPhone10) {
   return { dynamicContext, parentMatch, isRegisteredParent };
 }
 
+async function discoverActiveModelsForKey(entry) {
+  if (!entry?.rawKey) return [];
+  if (entry.discoveredModels.length > 0 && Date.now() - entry.discoveredAt < 30 * 60 * 1000) {
+    return entry.discoveredModels;
+  }
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(entry.rawKey)}`
+    );
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    const list = Array.isArray(data?.models) ? data.models : [];
+    const usable = list
+      .filter((m) => {
+        const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+        if (!methods.includes("generateContent")) return false;
+        const id = String(m?.name || "").replace(/^models\//, "").toLowerCase();
+        if (!id.includes("gemini")) return false;
+        if (/(embedding|imagen|veo|tts|image|audio|live|transcribe|robotics|computer-use|1\.5|2\.0)/i.test(id)) {
+          return false;
+        }
+        return true;
+      })
+      .map((m) => String(m.name || "").replace(/^models\//, ""));
+
+    // Prefer fastest/latest Flash/Helium/Lite/Hydrogen models first
+    usable.sort((a, b) => {
+      const score = (n) => {
+        if (/helium/i.test(n)) return 10;
+        if (/3\.5.*flash(?!.*lite)/i.test(n)) return 20;
+        if (/3\.5.*flash.*lite/i.test(n)) return 25;
+        if (/hydrogen/i.test(n)) return 30;
+        if (/3.*flash/i.test(n)) return 35;
+        if (/2\.5.*flash(?!.*lite)/i.test(n)) return 40;
+        if (/flash/i.test(n)) return 50;
+        return 80;
+      };
+      return score(a) - score(b);
+    });
+
+    entry.discoveredModels = usable.slice(0, 6);
+    entry.discoveredAt = Date.now();
+    if (entry.discoveredModels.length > 0) {
+      console.log(`[Gemini Key ${entry.keyMask}] Active models discovered:`, entry.discoveredModels.join(", "));
+    }
+    return entry.discoveredModels;
+  } catch (err) {
+    console.warn(`[Gemini Key ${entry.keyMask}] Model discovery warning:`, err?.message || err);
+    return [];
+  }
+}
+
 async function generateContentWithRotation({ contents, systemInstruction, temperature, maxOutputTokens }) {
   if (geminiClients.length === 0) {
     throw new Error("No Gemini API key configured");
   }
-  const models = Array.from(new Set([GEMINI_MODEL, GEMINI_FALLBACK_MODEL].filter(Boolean)));
+  const baseModels = Array.from(
+    new Set([workingGeminiModel, GEMINI_MODEL, GEMINI_FALLBACK_MODEL, ...GEMINI_EXTRA_MODELS].filter(Boolean))
+  );
   let lastErr = null;
+  let sawModelNotFound = false;
   const startIdx = geminiKeyCursor;
 
-  for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
-    const modelName = models[mIdx];
+  const tryCall = async (entry, idx, modelName) => {
+    const res = await entry.client.models.generateContent({
+      model: modelName,
+      contents,
+      config: {
+        systemInstruction,
+        temperature,
+        maxOutputTokens,
+      },
+    });
+    geminiKeyCursor = (idx + 1) % geminiClients.length;
+    workingGeminiModel = modelName;
+    return res;
+  };
+
+  for (let mIdx = 0; mIdx < baseModels.length; mIdx += 1) {
+    const modelName = baseModels[mIdx];
     for (let kOffset = 0; kOffset < geminiClients.length; kOffset += 1) {
       const idx = (startIdx + kOffset) % geminiClients.length;
       const entry = geminiClients[idx];
       try {
-        const res = await entry.client.models.generateContent({
-          model: modelName,
-          contents,
-          config: {
-            systemInstruction,
-            temperature,
-            maxOutputTokens,
-          },
-        });
-        geminiKeyCursor = (idx + 1) % geminiClients.length;
-        return res;
+        return await tryCall(entry, idx, modelName);
       } catch (err) {
         lastErr = err;
         const msg = String(err?.message || err);
+        if (/404|NOT_FOUND|no longer available|not found/i.test(msg)) {
+          sawModelNotFound = true;
+        }
         console.warn(`[Gemini Key ${entry.keyMask} | ${modelName}] error:`, msg.slice(0, 120));
       }
     }
   }
+
+  // If configured models gave 404 (deprecated for this API key), auto-discover active models from Google
+  if (sawModelNotFound) {
+    for (let kOffset = 0; kOffset < geminiClients.length; kOffset += 1) {
+      const idx = (startIdx + kOffset) % geminiClients.length;
+      const entry = geminiClients[idx];
+      const liveModels = await discoverActiveModelsForKey(entry);
+      for (const liveModel of liveModels) {
+        if (baseModels.includes(liveModel)) continue;
+        try {
+          return await tryCall(entry, idx, liveModel);
+        } catch (err) {
+          lastErr = err;
+          console.warn(`[Gemini Key ${entry.keyMask} | ${liveModel}] error:`, String(err?.message || err).slice(0, 120));
+        }
+      }
+    }
+  }
+
   throw lastErr || new Error("All Gemini keys/models failed");
 }
 
-async function generateSmartSchoolReply({ slotId, chatJid, senderPhone10, incomingText }) {
+function buildSmartLocalKeywordFallback(senderPhone10, incomingText) {
+  const lower = String(incomingText || "").toLowerCase();
   const info = getSchoolInfoVars();
   const greet = getIstGreeting();
   const sirStatusNote = getActiveSirStatusNote();
-  const fallbackReply =
+  const parentMatch = senderPhone10 ? parentDirectory[senderPhone10] : null;
+  const isRegisteredParent = Boolean(parentMatch && Array.isArray(parentMatch.students) && parentMatch.students.length > 0);
+
+  // If asking about Sir's availability/busy/driving/class
+  if (/(sir|nadim|free|busy|driving|gaadi|class\s*me|baat\s*kar|call)/i.test(lower) && (sirStatusNote || liveConfig.dailyRoutineChart)) {
+    return (
+      `${greet}! 🙏 *${info.schoolName}*\n` +
+      (sirStatusNote ? `ℹ️ ${sirStatusNote}\n\n` : "") +
+      (liveConfig.dailyRoutineChart ? `📅 *Sir ka Daily Routine:*\n${liveConfig.dailyRoutineChart}\n\n` : "") +
+      `Office Contact: *${info.contact}*`
+    );
+  }
+
+  // If registered parent asks attendance/fee/homework/result directly
+  if (isRegisteredParent && parentMatch) {
+    if (/(fee|dues|rasid|receipt|paisa|kitna\s*baki)/i.test(lower)) {
+      return handleMenuOptionReply({ slotId: 1, chatJid: senderPhone10, choice: 2, isRegisteredParent: true, parentMatch });
+    }
+    if (/(attendance|present|absent|haziri|homework|diary)/i.test(lower)) {
+      return handleMenuOptionReply({ slotId: 1, chatJid: senderPhone10, choice: 1, isRegisteredParent: true, parentMatch });
+    }
+    if (/(result|exam|marks|bus|van|timetable)/i.test(lower)) {
+      return handleMenuOptionReply({ slotId: 1, chatJid: senderPhone10, choice: 4, isRegisteredParent: true, parentMatch });
+    }
+  }
+
+  // Admission / Fee inquiry — give direct class fee match or complete fee chart!
+  if (/(admission|admition|admiton|fee|fees|charge|kharch|tuition|kitna\s*lag)/i.test(lower)) {
+    const rows = Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
+    const clsNumMatch = lower.match(/(?:class\s*)?(nursery|lkg|l\.k\.g|ukg|u\.k\.g|10|9|8|7|6|5|4|3|2|1|ix|viii|vii|vi|iv|v|iii|ii|i)\b/i);
+    if (clsNumMatch) {
+      const tok = clsNumMatch[1].toLowerCase().replace(/\./g, "");
+      const numToRoman = { "1": "class i", "2": "class ii", "3": "class iii", "4": "class iv", "5": "class v", "6": "class vi", "7": "class vii", "8": "class viii", "9": "class ix", "10": "class x" };
+      const matched = rows.find((r) => {
+        const cn = String(r.className || "").toLowerCase().replace(/\./g, "");
+        return cn === tok || cn === (numToRoman[tok] || "") || cn.endsWith(` ${tok}`);
+      });
+      if (matched) {
+        return (
+          `${greet}! 🙏 *${info.schoolName} — ${matched.className} Fee Details:*\n` +
+          `• Monthly Tuition Fee: *₹${matched.tuitionFee || 0}*\n` +
+          `• Admission / Registration Fee: *₹${matched.registrationFee || 0}*\n` +
+          `• Exam Fee: *₹${matched.examFee || 0}*\n` +
+          `• Diary/Kit: *₹${matched.diaryKitTotal || 0}* | Development: *₹${matched.developmentCharge || 0}*\n` +
+          `• *First-Time Total (Admission + 1st Month Tuition): ₹${matched.totalWithTuition || 0}*\n\n` +
+          `Office Contact: *${info.contact}*\n_Poora Fee Chart aur options dekhne ke liye *0* bhejein._`
+        );
+      }
+    }
+    return (
+      `${greet}! 🙏 *${info.schoolName} — Class-wise Admission & Monthly Fee Chart:*\n\n` +
+      `${buildFeeChartLines()}\n\n` +
+      `• Office Contact: *${info.contact}*\n_Menu ke liye *0* bhejein._`
+    );
+  }
+
+  if (/(bus|van|transport|gaadi|stop|route)/i.test(lower)) {
+    return `${greet}! 🙏 *${info.schoolName} Bus / Van Routes:*\n\n${buildBusRoutesLines()}\n\n_Menu ke liye *0* bhejein._`;
+  }
+
+  if (/(notice|chhutti|chutti|holiday|band|khulega)/i.test(lower)) {
+    return `${greet}! 🙏 *${info.schoolName}:*\n\n${buildNoticesBlock()}\n\n_Menu ke liye *0* bhejein._`;
+  }
+
+  return (
     `${greet}! 🙏 *${info.schoolName}* (${info.address})\n` +
     (sirStatusNote ? `ℹ️ ${sirStatusNote}\n\n` : "") +
     `• Classes: Nursery se Class 10 (CBSE Pattern)\n` +
     `• Office Contact: *${info.contact}*\n\n` +
-    `_Fee Chart, Attendance, Bus ya Homework dekhne ke liye *0* bhejein._`;
+    `_Fee Chart, Attendance, Bus ya Homework dekhne ke liye *0* bhejein._`
+  );
+}
+
+async function generateSmartSchoolReply({ slotId, chatJid, senderPhone10, incomingText }) {
+  const fallbackReply = buildSmartLocalKeywordFallback(senderPhone10, incomingText);
 
   if (geminiClients.length === 0) {
     return fallbackReply;
@@ -2063,11 +2232,11 @@ app.get("/", (_req, res) => {
   res.json({
     ok: true,
     service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Routine + Multi-Key)`,
-    version: "2.8.0",
+    version: "2.8.1",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
-    model: GEMINI_MODEL,
+    model: workingGeminiModel || GEMINI_MODEL,
     fallbackModel: GEMINI_FALLBACK_MODEL,
     schoolId: SCHOOL_ID,
     enabled: liveConfig.enabled,
@@ -2106,10 +2275,11 @@ app.get("/api/debug", (req, res) => {
   if (!checkPin(req, res)) return;
   res.json({
     ok: true,
-    version: "2.8.0",
+    version: "2.8.1",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
+    workingModel: workingGeminiModel || GEMINI_MODEL,
     replyMode: liveConfig.replyMode,
     autoMenuOnHi: liveConfig.autoMenuOnHi,
     sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
@@ -2145,7 +2315,7 @@ app.get("/api/qr-state", (req, res) => {
   }
   res.json({
     ok: true,
-    version: "2.8.0",
+    version: "2.8.1",
     maxSlots: MAX_SLOTS,
     replyMode: liveConfig.replyMode,
     sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
