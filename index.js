@@ -5,16 +5,15 @@ const fs = require("fs");
 const path = require("path");
 const { createClient } = require("@supabase/supabase-js");
 const { GoogleGenAI } = require("@google/genai");
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  initAuthCreds,
-  BufferJSON,
-  Browsers,
-  fetchLatestBaileysVersion,
-  downloadMediaMessage,
-} = require("@whiskeysockets/baileys");
+// Dynamic ESM loader for Baileys v7+ inside CommonJS
+let _baileysMod = null;
+async function getBaileys() {
+  if (_baileysMod) return _baileysMod;
+  const mod = await import("baileys");
+  const makeWASocket = mod.default?.default || mod.default || mod.makeWASocket;
+  _baileysMod = { ...mod, makeWASocket };
+  return _baileysMod;
+}
 
 // ── ENV & DEFAULTS ────────────────────────────────────────────────────────────
 const PORT = Number(process.env.PORT || 3000);
@@ -817,6 +816,7 @@ async function useHybridAuthState(slotId) {
   }
 
   // Always use Baileys native multi-file auth locally so 515 restartRequired never loses Signal keys
+  const { useMultiFileAuthState } = await getBaileys();
   const multiAuth = await useMultiFileAuthState(localDir);
 
   let backupTimer = null;
@@ -1060,33 +1060,60 @@ async function startWhatsAppSlot(slotId) {
   }
 
   try {
+    const {
+      makeWASocket,
+      DisconnectReason,
+      Browsers,
+      fetchLatestWaWebVersion,
+      fetchLatestBaileysVersion,
+      makeCacheableSignalKeyStore,
+    } = await getBaileys();
+
     const auth = await useHybridAuthState(slotId);
-    let version = [2, 3000, 1029030078];
+    const silentLogger = pino({ level: "silent" });
+
+    // Fetch live active WA Web version first (prevents 2026 "Couldn't link device" handshake rejections)
+    let version = [2, 3000, 1033893291];
     try {
-      const vInfo = await Promise.race([
-        fetchLatestBaileysVersion(),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("version timeout")), 3500)),
-      ]);
+      const waFn = typeof fetchLatestWaWebVersion === "function" ? () => fetchLatestWaWebVersion({}) : null;
+      const bFn = typeof fetchLatestBaileysVersion === "function" ? () => fetchLatestBaileysVersion() : null;
+      const fetchWithTimeout = (fn) =>
+        Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000))]);
+
+      let vInfo = waFn ? await fetchWithTimeout(waFn).catch(() => null) : null;
+      if (!Array.isArray(vInfo?.version) && bFn) {
+        vInfo = await fetchWithTimeout(bFn).catch(() => null);
+      }
       if (Array.isArray(vInfo?.version) && vInfo.version.length === 3) {
         version = vInfo.version;
       }
     } catch {}
+    console.log(`[Slot ${slotId}] Starting Baileys v7 socket with WA version ${version.join(".")}`);
 
     const browserProfile =
-      Browsers && typeof Browsers.ubuntu === "function"
-        ? Browsers.ubuntu("Chrome")
-        : ["Ubuntu", "Chrome", "20.0.04"];
+      Browsers && typeof Browsers.macOS === "function"
+        ? Browsers.macOS("Chrome")
+        : ["Mac OS", "Chrome", "124.0.6367.207"];
+
+    const keysStore =
+      typeof makeCacheableSignalKeyStore === "function"
+        ? makeCacheableSignalKeyStore(auth.state.keys, silentLogger)
+        : auth.state.keys;
 
     const sock = makeWASocket({
       version,
-      logger: pino({ level: "silent" }),
+      logger: silentLogger,
       printQRInTerminal: false,
-      auth: auth.state,
+      auth: {
+        creds: auth.state.creds,
+        keys: keysStore,
+      },
       browser: browserProfile,
       markOnlineOnConnect: false,
       syncFullHistory: false,
-      connectTimeoutMs: 45000,
-      defaultQueryTimeoutMs: 45000,
+      generateHighQualityLinkPreview: false,
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
       keepAliveIntervalMs: 25000,
     });
 
@@ -1167,7 +1194,7 @@ async function startWhatsAppSlot(slotId) {
           st.status = "RECONNECTING";
           const errMsg = lastDisconnect?.error?.message || "Reconnecting...";
           st.lastError = statusCode ? `${errMsg} (Code ${statusCode})` : errMsg;
-          const retryMs = statusCode === 429 ? 15000 : 3500;
+          const retryMs = statusCode === 429 ? 20000 : 4000;
           scheduleSlotRestart(slotId, retryMs);
         }
       }
@@ -1272,6 +1299,7 @@ async function startWhatsAppSlot(slotId) {
           // Rule 4: Voice Note Support (Hindi / Bhojpuri / Hinglish)
           const audioMsg = extractAudioMessage(msg);
           if (!incomingText && audioMsg) {
+            const { downloadMediaMessage } = await getBaileys();
             if (liveConfig.voiceNoteEnabled === false || typeof downloadMediaMessage !== "function") {
               continue;
             }
@@ -1495,8 +1523,8 @@ function checkPin(req, res) {
 app.get("/", (_req, res) => {
   res.json({
     ok: true,
-    service: "SCHOOL+ 2-Number WhatsApp AI Bot (Voice + Menu + Leads + Staff + Pairing Code)",
-    version: "2.3.0",
+    service: "SCHOOL+ 2-Number WhatsApp AI Bot (Baileys v7 + Voice + Menu + Leads + Pairing Code)",
+    version: "2.4.0",
     model: GEMINI_MODEL,
     schoolId: SCHOOL_ID,
     enabled: liveConfig.enabled,
@@ -1564,7 +1592,7 @@ app.get("/api/qr-state", (req, res) => {
   if (!checkPin(req, res)) return;
   res.json({
     ok: true,
-    version: "2.3.0",
+    version: "2.4.0",
     replyMode: liveConfig.replyMode,
     parentsCount: Object.keys(parentDirectory).length,
     leadsCount: cachedLeads.length,
@@ -1596,23 +1624,29 @@ app.post("/api/pair/:slotId", async (req, res) => {
   }
 
   try {
-    // If previous session had stale registered creds or no socket, reset cleanly first
-    if (!st.sock || st.sock?.authState?.creds?.registered) {
-      try {
-        st.sock?.ev?.removeAllListeners?.();
-        st.sock?.ws?.close?.();
-      } catch {}
-      st.sock = null;
-      await clearSlotAuthFiles(id);
-      st.pairingCode = "";
-      st.qrDataUrl = "";
-      st.qrString = "";
-      void startWhatsAppSlot(id);
+    // Always start from a spotless fresh socket + empty auth dir for clean companion_hello handshake
+    if (st.reconnectTimer) {
+      clearTimeout(st.reconnectTimer);
+      st.reconnectTimer = null;
     }
+    try {
+      st.sock?.ev?.removeAllListeners?.();
+      st.sock?.ws?.close?.();
+    } catch {}
+    st.sock = null;
+    st.starting = false;
+    await clearSlotAuthFiles(id);
+    st.pairingCode = "";
+    st.pairingPhone = "";
+    st.qrDataUrl = "";
+    st.qrString = "";
+    st.lastError = "";
+    st.status = "CONNECTING";
+    void startWhatsAppSlot(id);
 
-    // Wait up to 9 seconds for socket + WS handshake (qrString emitted means WS hello is ready)
+    // Wait up to 12 seconds for WS Noise handshake + initial qr emission
     const waitStart = Date.now();
-    while (Date.now() - waitStart < 9000) {
+    while (Date.now() - waitStart < 12000) {
       if (st.sock && st.qrString) break;
       if (st.status === "CONNECTED") {
         return res.json({ ok: true, connected: true });
@@ -1623,9 +1657,12 @@ app.post("/api/pair/:slotId", async (req, res) => {
     if (!st.sock || typeof st.sock.requestPairingCode !== "function") {
       return res.status(503).json({
         ok: false,
-        error: "WhatsApp server abhi connect ho raha hai. 3 second ruk kar dobara button dabayein.",
+        error: "WhatsApp server abhi connect ho raha hai. 5 second ruk kar dobara button dabayein.",
       });
     }
+
+    // Small settle delay after WS hello before triggering companion_hello pairing code
+    await new Promise((r) => setTimeout(r, 1500));
 
     const rawCode = await st.sock.requestPairingCode(cleanPhone);
     const formatted = String(rawCode || "").match(/.{1,4}/g)?.join("-") || String(rawCode || "");
@@ -1638,7 +1675,7 @@ app.post("/api/pair/:slotId", async (req, res) => {
   } catch (err) {
     const msg = String(err?.message || "Pairing code generate failed");
     st.lastError = msg.includes("428") || msg.includes("Closed")
-      ? "Connection busy tha — 'Fresh Reset QR' dabakar 4 second baad code maangein."
+      ? "Connection busy tha — 10 second ruk kar 'Fresh Reset QR' dabayein."
       : msg;
     return res.status(500).json({ ok: false, error: st.lastError });
   }
@@ -1748,7 +1785,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ WhatsApp AI Bot Linking (v2.3)</title>
+  <title>SCHOOL+ WhatsApp AI Bot Linking (v2.4)</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
@@ -1784,14 +1821,15 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ 2-Number WhatsApp AI Bot (v2.3)</h1>
+    <h1>SCHOOL+ 2-Number WhatsApp AI Bot (v2.4 — Baileys v7)</h1>
     <div class="meta" id="top-meta">Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
   }</b> · Leads: <b>${cachedLeads.length}</b> · Logs: <b>${cachedChatLogs.length}</b></div>
     <div class="tip">
-      <b>Agar "Couldn't link device" aaye:</b>
-      (1) Mobile WhatsApp → Linked Devices me check karein ki 4 devices full to nahi hain (ek purana device hatayein).
-      (2) Camera QR scan karne ke bajaye niche <b>8-Digit Code</b> se link karein — 1 hi mobile par bina camera ke turant link ho jata hai!
+      <b>Zaroori Baat:</b>
+      (1) Agar aapne abhi lagatar kai baar try kiya tha, to <b>10–15 minute ruk kar</b> naya code lein (WhatsApp bar-bar attempt par temporary block laga deta hai).
+      (2) WhatsApp me <b>Linked Devices</b> 4 se kam rakhein.
+      (3) Slot 2 sirf tab chalu hoga jab aap uspar <b>Fresh Reset QR</b> ya <b>8-Digit Code</b> dabayenge — taaki Slot 1 par traffic double na ho!
     </div>
     <div class="grid">${cardsHtml}</div>
   </div>
@@ -1966,15 +2004,26 @@ app.get("/qr/:slotId", (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
   if (id !== 1 && id !== 2) return res.status(400).send("Slot must be 1 or 2");
+  if (id === 2 && (slotStates[2].status === "STANDBY" || slotStates[2].status === "STARTING") && !slotStates[2].sock) {
+    void startWhatsAppSlot(2);
+  }
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(renderQrPageHtml(id, String(req.query?.pin || "")));
 });
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v2.3] Server started on port ${PORT}`);
+  console.log(`[Bot v2.4] Server started on port ${PORT}`);
   await refreshSchoolConfigFromSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
   void startWhatsAppSlot(1);
-  setTimeout(() => void startWhatsAppSlot(2), 3500);
+
+  // Start Slot 2 at boot ONLY if already linked previously (saves Render IP from double-QR spam)
+  const slot2Creds = path.join(getSlotAuthDir(2), "creds.json");
+  if (fs.existsSync(slot2Creds)) {
+    setTimeout(() => void startWhatsAppSlot(2), 3500);
+  } else {
+    slotStates[2].status = "STANDBY";
+    slotStates[2].lastError = "Slot 2 standby par hai. Link karne ke liye niche '8-Digit Code Lein' ya 'Fresh Reset QR' dabayein.";
+  }
 });
