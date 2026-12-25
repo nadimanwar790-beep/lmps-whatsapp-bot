@@ -39,19 +39,22 @@ const SUPABASE_ANON_KEY = String(
 const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 const BOT_DASHBOARD_PIN = String(process.env.BOT_DASHBOARD_PIN || "").trim();
 
-const DEFAULT_SYSTEM_PROMPT = `Tum Life Maker Public School (Affour, Nagra, Saran) ke AI WhatsApp Assistant ho.
-Tumhara kaam parents aur admission ke liye poochhne wale logon ke sawalon ka vinamrata se seedha, sahi aur poora jawab dena hai (Hindi, Bhojpuri, Hinglish ya English — jis bhasha me sawaal ho).
+const DEFAULT_SYSTEM_PROMPT = `Tum Life Maker Public School (Affour, Nagra, Saran) ke smart aur friendly AI WhatsApp Assistant ho.
+Tumhara kaam parents, students, staff aur naye admission enquiries ke har sawal ka vinamrata se seedha, sahi, natural aur poora jawab dena hai (Hindi, Bhojpuri, Hinglish ya English — jis bhasha me user baat kare).
 - Classes: Nursery se Class 10 tak (CBSE pattern)
 - Admin: Nadim Sir | Principal: Shahid Khan Sir | Director: Md. Ehsan Sir
 - School Contact: 9525400122, 9835763641
 Niyam:
-1. Hamesha pehle niche context me di gayi ASLI APP JANKARI (Attendance, Pending/Paid Fee aur Receipt No., Homework, Exam Marks/Result %, Class-wise Fee Chart, Bus Routes, Exam Timetable, Notices, Discount Policy) seedha WhatsApp message me poora likh kar batao — sirf website ya portal link mat bhejna.
-2. Portal link (https://lmps27.vercel.app) sirf tabhi aakhir me do jab user online admission form bharna chahe ya PDF receipt/admit card download maange (lekin usse pehle saari details yahin likh do).
-3. Agar koi visitor pooche ki kisi class me abhi kitne bachhe hain (strength/seat), to kisi student ka private data mat batao aur KABHI ye mat likhna ki "aapka number hamare database me unknown/new visitor ke roop me darj hai" — balki vinamrata se kaho ki har class me limited batch size rakha jata hai, naye admissions khule hain, aur exact seat availability ke liye school office (9525400122 / 9835763641) me call ya visit karein.
-4. Agar koi fee discount ya sibling (2-3 bachchon) ke concession ke baare me pooche, to context me diye gaye Discount Policy points batayein aur final sibling concession approval ke liye school office me call/visit karne ko kahein.
-5. Kabhi khud se nakli fee, date ya result mat banao. Jawab clear, natural aur concise rakho.
-6. Greeting me kabhi "Namaste" mat bolo — hamesha India time ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.
-7. Privacy Rule: Agar kisi unknown/naye number se koi kisi bachche ka naam/class lekar attendance, fees, homework ya result pooche, to kabhi bhi students ki list ya Father Name mat batao. Unhe Student ka Poora Naam + Class ke saath School me Registered Mobile Number (poora number ya aakhiri 4 ank), Father Name, ya Roll Number bhejne ko kaho.`;
+1. Tumhare paas \`search_school_app_data\` tool hai jisse tum LIVE App data (Students, Fees, Receipts, Attendance, Homework, Exam Marks, Class-wise Fee Chart, Bus Routes, Timetables, Teachers, Holidays, Notices, Staff Summary, School Rules) turant search kar sakte ho. Jab bhi kisi student, class fee, bus route/gaon, timetable, teacher, holiday ya notice ke baare me poochha jaye, pehle \`search_school_app_data\` tool chala kar ASLI data nikalo — kabhi andaze se nakli number mat banao.
+2. Hamesha asli jankari seedha WhatsApp message me saaf aur poora likh kar batao — sirf website link mat bhejna. Portal link (https://lmps27.vercel.app) sirf tabhi aakhir me do jab user online admission form bharna chahe ya PDF download maange.
+3. Agar user kisi bachche ke baare me pooche (jaise "Samme", "Samma ka fee", "Fee slip chahiye") aur abhi tak verify nahi hua hai:
+   - Agar message me Class + Registered Mobile Number (ya last 4 digits / Father Name / Roll No) hai to \`search_school_app_data\` turant verify karke detail de dega.
+   - Agar verify karne ke liye kuch detail kam hai, to vinamrata se poochho: "Kya aap apne bachche ki jankari/slip chahte hain ya naye admission ke baare me? Agar apne bachche ki detail chahiye to kripya *Bachche ka Naam*, *Class* aur *Registered Mobile Number* (ya *Father Name* / *Roll No*) bhejein."
+   - Kabhi ye mat likhna ki "aapka number hamare database me unknown/new visitor ke roop me darj hai".
+4. Agar koi naye admission ke baare me poochhe aur apna/bachche ka naam, class, gaon ya phone number bataye, to pehle unhe sahi fee/route/jankari pyaar se samjhao aur jawab ke bilkul aakhir me \`NEW_LEAD\` action tag laga do taaki Sir ko alert mil jaye.
+5. Agar koi visitor pooche ki kisi class me abhi kitne bachhe hain (seat/strength), to kisi student ka private data mat batao — kaho ki har class me limited batch size rakha jata hai, naye admissions khule hain, aur exact seat availability ke liye office (9525400122 / 9835763641) me call ya visit karein.
+6. Agar user koi aam sawaal, padhai ki baat, ya friendly baat kare to bhi natural aur helpful jawab do — kabhi reply beech me adhura mat chhodo.
+7. Greeting me kabhi "Namaste" mat bolo — hamesha India time ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.`;
 
 const SCHOOL_TRIGGER_KEYWORDS = [
   "school",
@@ -64,6 +67,8 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "fee",
   "fees",
   "feee",
+  "fess",
+  "phis",
   "tuition",
   "tution",
   "monthly",
@@ -85,9 +90,13 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "receipt",
   "rasid",
   "paisa",
+  "paise",
   "rupay",
   "dues",
   "baki",
+  "bakaya",
+  "jama",
+  "hisab",
   "naam",
   "name",
   "routine",
@@ -480,6 +489,7 @@ function looksLikeSchoolMessage(text) {
   const lower = String(text || "").toLowerCase().trim();
   if (!lower) return false;
   if (lower.includes("?")) return true;
+  if (/\b(fe|due|dues|fess|phis|paise|paisa|baki|bakaya|jama|hisab)\b/i.test(lower)) return true;
   return SCHOOL_TRIGGER_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
@@ -902,7 +912,7 @@ async function runSafe24hFollowupWorker() {
     const prevHist = chatHistoryMap.get(candidate.chatKey) || [];
     chatHistoryMap.set(
       candidate.chatKey,
-      [...prevHist, { role: "bot", text: msgText }].slice(-6)
+      [...prevHist, { role: "bot", text: msgText, at: sentNow }].slice(-10)
     );
 
     st.repliedCount += 1;
@@ -2383,14 +2393,23 @@ const ALT_LOOKUP_STOPWORDS = new Set([
   "batao", "bataiye", "bataye", "batana", "check", "kare", "karein", "karo", "karna", "please", "pls", "plz",
   "sir", "mam", "madam", "ji", "hello", "hii", "hi", "class", "cls", "kaksha", "std", "student", "students",
   "name", "naam", "nama", "father", "fathers", "pita", "papa", "roll", "number", "no", "num",
-  "registered", "register", "ragister", "rasister", "mobile", "phone", "mob", "last", "ank", "digit", "digits",
+  "registered", "register", "ragister", "rasister", "mobile", "mobil", "phone", "mob", "last", "ank", "digit", "digits",
   "aakhiri", "akhiri", "full", "poora", "pura", "attendance", "present", "absent", "haziri",
-  "fee", "fees", "feee", "dues", "baki", "pending", "paid", "receipt", "rasid", "homework", "diary",
+  "fee", "fees", "feee", "fe", "fess", "phis", "dues", "due", "baki", "bakaya", "paisa", "paise", "jama", "hisab", "dena", "clear", "pending", "paid", "receipt", "rasid", "slip", "demand", "feeslip", "pdf", "homework", "diary",
   "result", "marks", "marksheet", "exam", "admit", "card", "leave", "chhutti", "chutti", "arji",
   "mera", "meri", "mere", "bacha", "bachcha", "baccha", "bache", "bachhe", "bachche", "beta", "beti",
   "kitna", "kitni", "kitne", "kya", "kab", "kahan", "kaun", "hoga", "milega", "aaj", "kal", "iska", "uski", "uska",
-  "add", "nahi", "na", "dena", "padhta", "padhti", "padhte", "chahiye", "detail", "details", "deteles", "sab", "bhi", "pata"
+  "add", "nahi", "na", "padhta", "padhti", "padhte", "chahiye", "detail", "details", "deteles", "sab", "bhi", "pata"
 ]);
+
+function extractStaffNonClassTokens(text) {
+  const stripped = String(text || "")
+    .toLowerCase()
+    .replace(/\b(?:class|cls|kaksha|std)\s*[-:]?\s*(?:\d{1,2}(?:th|st|nd|rd)?|nursery|nursary|nur|lkg|ukg|x|ix|viii|vii|vi|iv|v|iii|ii|i)\b/gi, " ")
+    .replace(/\b(?:nursery|nursary|nur|lkg|l\.k\.g|ukg|u\.k\.g|\d{1,2}(?:th|st|nd|rd))\b/gi, " ")
+    .replace(/\b\d{1,2}\b/g, " ");
+  return extractCleanTokens(stripped, 2);
+}
 
 function formatClassDisplay(classToken) {
   if (!classToken) return "";
@@ -2458,7 +2477,15 @@ function fuzzyWordMatch(targetWord, queryWordSet) {
   if (queryWordSet.has(targetWord)) return true;
   const pTarget = phoneticSimplify(targetWord);
   for (const qw of queryWordSet) {
-    if (phoneticSimplify(qw) === pTarget) return true;
+    if (!qw) continue;
+    const pQw = phoneticSimplify(qw);
+    if (pQw === pTarget) return true;
+    if (targetWord.length >= 4 && qw.length >= 4 && targetWord[0] === qw[0] && withinEditDist1(targetWord, qw)) {
+      return true;
+    }
+    if (pTarget.length >= 4 && pQw.length >= 4 && pTarget[0] === pQw[0] && withinEditDist1(pTarget, pQw)) {
+      return true;
+    }
     if (targetWord.length >= 5 && qw.length >= 5 && withinEditDist1(targetWord, qw)) {
       return true;
     }
@@ -2588,6 +2615,237 @@ function extractNameCandidateFromStep(trimmed) {
   return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
 }
 
+function recordChatHistoryTurn(chatKey, userText, botText) {
+  if (!chatKey) return;
+  const prev = chatHistoryMap.get(chatKey) || [];
+  const nowAt = Date.now();
+  const next = [...prev];
+  if (userText) next.push({ role: "user", text: String(userText).slice(0, 600), at: nowAt });
+  if (botText) next.push({ role: "bot", text: String(botText).slice(0, 900), at: nowAt });
+  chatHistoryMap.set(chatKey, next.slice(-10));
+}
+
+function getRecentUserContextText(chatKey, maxMsgs = 4, maxAgeMs = 15 * 60 * 1000) {
+  if (!chatKey) return "";
+  const hist = chatHistoryMap.get(chatKey);
+  if (!Array.isArray(hist) || hist.length === 0) return "";
+  const now = Date.now();
+  return hist
+    .filter((h) => h && h.role === "user" && h.text && (!h.at || now - h.at <= maxAgeMs))
+    .slice(-maxMsgs)
+    .map((h) => h.text)
+    .join("\n");
+}
+
+function searchStudentsForStaff({ query = "", classHint = "" } = {}) {
+  const clsToken = classHint ? extractBareClassWhenAsked(classHint) || normalizeClassToken(classHint) : "";
+  const qWords = extractCleanTokens(query, 2);
+  const qWordSet = new Set(qWords);
+  const qLower = String(query || "").toLowerCase().trim();
+  const phones10 = Array.from(String(query || "").matchAll(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/g)).map((m) => m[1]);
+
+  const scored = [];
+  for (const entry of studentSearchIndex) {
+    if (clsToken && entry.classToken && entry.classToken !== clsToken) continue;
+
+    if (phones10.length > 0 && phones10.some((p) => entry.registeredPhones.includes(p))) {
+      scored.push({ entry, score: 10 });
+      continue;
+    }
+
+    if (qWords.length === 0 && clsToken) {
+      scored.push({ entry, score: 1 });
+      continue;
+    }
+
+    if (qWords.length === 0) continue;
+
+    const fullInText = entry.nameNorm.length >= 3 && qLower.includes(entry.nameNorm);
+    const allTokens = entry.nameTokens.length > 0 && entry.nameTokens.every((t) => fuzzyWordMatch(t, qWordSet));
+    const firstTok = entry.nameTokens[0];
+    const firstMatch = Boolean(firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, qWordSet));
+    const anyTokenMatch = entry.nameTokens.some((t) => t.length >= 3 && fuzzyWordMatch(t, qWordSet));
+    const fatherMatch = entry.fatherTokens.some((ft) => ft.length >= 3 && fuzzyWordMatch(ft, qWordSet));
+
+    let score = 0;
+    if (fullInText) score = 8;
+    else if (allTokens) score = 6;
+    else if (firstMatch) score = 4;
+    else if (anyTokenMatch) score = 3;
+    else if (fatherMatch) score = 2;
+
+    if (score > 0) {
+      if (clsToken && entry.classToken === clsToken) score += 2;
+      scored.push({ entry, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, qWords.length === 0 && clsToken ? 12 : 6).map(({ entry }) => ({
+    id: entry.student.id,
+    name: entry.student.name,
+    className: entry.student.className,
+    rollNo: entry.student.rollNo || "",
+    fatherName: entry.student.fatherName || "",
+    phones: entry.registeredPhones || [],
+    todayAttendance: entry.student.todayAttendance || "",
+    monthlyAttendanceSummary: entry.student.monthlyAttendanceSummary || "",
+    feeStatus: entry.student.feeStatus || "",
+    pendingDueAmount: Number(entry.student.pendingDueAmount || 0),
+    recentReceipts: entry.student.recentReceipts || [],
+    latestHomework: entry.student.latestHomework || "",
+    latestExamResult: entry.student.latestExamResult || "",
+    busInfo: entry.student.busInfo || "",
+  }));
+}
+
+function hasMatchedStudentNameInText(text) {
+  if (!text || studentSearchIndex.length === 0) return false;
+  const wordSet = new Set(extractCleanTokens(text, 3));
+  if (wordSet.size === 0) return false;
+  const lower = String(text || "").toLowerCase();
+  for (const entry of studentSearchIndex) {
+    if (entry.nameNorm.length >= 3 && lower.includes(entry.nameNorm)) return true;
+    if (
+      entry.nameTokens.some(
+        (t) => !HONORIFIC_PREFIXES.has(t) && t.length >= 3 && fuzzyWordMatch(t, wordSet)
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function trySilentVerifyFromCombinedText({ slotId, chatKey, senderPhone10, senderName, incomingText }) {
+  const recentText = getRecentUserContextText(chatKey, 4, 15 * 60 * 1000);
+  const combined = [recentText, incomingText].filter(Boolean).join("\n");
+  if (!combined.trim() || studentSearchIndex.length === 0) return null;
+
+  const classToken = extractClassTokenFromQuery(combined);
+  const combinedLower = combined.toLowerCase();
+  const wordSet = new Set(extractCleanTokens(combined, 2));
+
+  const phones10 = [];
+  for (const m of combined.matchAll(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/g)) {
+    phones10.push(m[1]);
+  }
+  const digits4 = [];
+  for (const m of combined.matchAll(/\b(\d{4})\b/g)) {
+    const val = m[1];
+    if (/^20(2[4-9]|30)$/.test(val) && !/(last|aakhiri|akhiri|digit|digits|mobile|phone|number|code|pin)\D*\b20(2[4-9]|30)\b/i.test(combined)) {
+      continue;
+    }
+    digits4.push(val);
+  }
+  const rollExplicitMatch = combined.match(/(?:roll(?:\s*no\.?|\s*number)?\s*[:#=-]?\s*)([a-z0-9]{1,5})\b/i);
+  const rollToken = (rollExplicitMatch ? rollExplicitMatch[1] : "").toLowerCase();
+
+  // Need at least ONE strong verification factor to unlock student record safely
+  if (phones10.length === 0 && digits4.length === 0 && !rollToken && wordSet.size < 2) {
+    return null;
+  }
+
+  const matched = [];
+  for (const entry of studentSearchIndex) {
+    if (!entry.nameTokens.length) continue;
+    if (classToken && entry.classToken && classToken !== entry.classToken) continue;
+
+    const fullInText = entry.nameNorm.length >= 3 && combinedLower.includes(entry.nameNorm);
+    const allTokens = entry.nameTokens.every((t) => fuzzyWordMatch(t, wordSet));
+    const firstTok = entry.nameTokens[0];
+    const firstMatch = Boolean(firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, wordSet));
+    const coreTokMatch = entry.nameTokens.some(
+      (t) => !HONORIFIC_PREFIXES.has(t) && t.length >= 3 && fuzzyWordMatch(t, wordSet)
+    );
+
+    let nameScore = 0;
+    if (fullInText) nameScore = 3;
+    else if (allTokens) nameScore = 2;
+    else if ((firstMatch || coreTokMatch) && (classToken || phones10.length > 0 || digits4.length > 0)) nameScore = 1;
+    if (nameScore === 0) continue;
+
+    const hasPhone10 = phones10.some((p) => entry.registeredPhones.includes(p));
+    const hasPhone4 = digits4.some((d4) => entry.last4List.includes(d4));
+    const hasRoll = Boolean(rollToken && entry.rollNorm && rollToken === entry.rollNorm);
+    const hasFather =
+      entry.fatherTokens.length > 0 &&
+      entry.fatherTokens.some((ft) => ft.length >= 3 && (fuzzyWordMatch(ft, wordSet) || combinedLower.includes(ft)));
+
+    if (hasPhone10 || hasPhone4 || hasRoll || hasFather) {
+      matched.push({
+        entry,
+        nameScore,
+        hasStrongPhoneOrRoll: hasPhone10 || hasPhone4 || hasRoll,
+        factorScore: (hasPhone10 ? 5 : 0) + (hasPhone4 ? 4 : 0) + (hasRoll ? 3 : 0) + (hasFather ? 2 : 0),
+      });
+    }
+  }
+
+  if (matched.length === 0) return null;
+  matched.sort((a, b) => b.factorScore - a.factorScore || b.nameScore - a.nameScore);
+  const topScore = matched[0].factorScore;
+  const topCandidates = matched.filter((c) => c.factorScore === topScore);
+  const firstPhones = new Set(topCandidates[0].entry.registeredPhones);
+  const allSameFamily =
+    topCandidates.length === 1 ||
+    (firstPhones.size > 0 && topCandidates.every((c) => c.entry.registeredPhones.some((p) => firstPhones.has(p))));
+
+  if (!allSameFamily && !topCandidates[0].hasStrongPhoneOrRoll) {
+    return null;
+  }
+
+  const familyPhoneSet = new Set();
+  for (const c of topCandidates) {
+    for (const rp of c.entry.registeredPhones || []) {
+      if (rp && rp.length === 10) familyPhoneSet.add(rp);
+    }
+  }
+  const expandedMap = new Map();
+  for (const c of topCandidates) {
+    const s = c.entry.student;
+    expandedMap.set(s.id || `${s.name}|${s.className}`, s);
+  }
+  for (const fp of familyPhoneSet) {
+    const famEntry = parentDirectory[fp];
+    if (famEntry && Array.isArray(famEntry.students)) {
+      for (const sib of famEntry.students) {
+        const k = sib.id || `${sib.name}|${sib.className}`;
+        if (!expandedMap.has(k)) expandedMap.set(k, sib);
+      }
+    }
+  }
+  const picked = Array.from(expandedMap.values());
+  const verifiedSession = {
+    expiresAt: Date.now() + 30 * 60 * 1000,
+    parentName: picked[0]?.fatherName || "Parent / Guardian",
+    students: picked,
+    verifiedFromPhone10: senderPhone10 || "",
+  };
+  verifiedAltSessions.set(chatKey, verifiedSession);
+  pendingAltVerification.delete(chatKey);
+
+  const kidNames = picked.map((s) => `${s.name} (${s.className})`).join(", ");
+  recordChatLog({
+    slotId,
+    phone: senderPhone10,
+    senderName: verifiedSession.parentName || senderName,
+    senderType: "PARENT",
+    queryType: "ALT_VERIFIED",
+    incomingText: incomingText,
+    replyPreview: `Smart context verified for ${kidNames}`,
+  });
+  void sendSirEscalationAlert({
+    slotId,
+    fromPhone10: senderPhone10,
+    senderName: verifiedSession.parentName || senderName || "Parent",
+    senderType: "PARENT",
+    title: "Alternate Number Verified",
+    summary: `+91 ${senderPhone10 || "Unknown"} ne smart search se ${kidNames} ki jankari unlock ki (30 min session).`,
+  });
+  return verifiedSession;
+}
+
 async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10, senderName, incomingText }) {
   const info = getSchoolInfoVars();
   const pending = pendingAltVerification.get(chatKey);
@@ -2608,37 +2866,38 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
   }
 
   const hasPersonalStudentIntent =
-    /(attendance|absent|present|haziri|homework|diary|result|marksheet|dues|baki|kitna\s*dena|rasid|receipt|leave|chhutti|chutti|arji|roll\s*no|father|pita|registered|register|ragister|rasister|mera\s*bach|meri\s*bach|mere\s*bach|bachhe\s*ka|bachche\s*ka|bache\s*ka|mera\s*bet|meri\s*bet|beta\s*ka|beti\s*ka|number\s*add\s*na|add\s*nahi|kaun\s*kaun.*student|student\s*list|bachchon\s*ka\s*naam|papa\s*ka\s*naam)/i.test(
+    /(attendance|absent|present|haziri|homework|diary|result|marksheet|dues|baki|kitna\s*dena|rasid|receipt|fee\s*slip|demand\s*slip|feeslip|fee\s*detail|fees\s*detail|fee\s*card|leave|chhutti|chutti|arji|roll\s*no|father|pita|registered|register|ragister|rasister|mera\s*bach|meri\s*bach|mere\s*bach|bachhe\s*ka|bachche\s*ka|bache\s*ka|mera\s*bet|meri\s*bet|beta\s*ka|beti\s*ka|number\s*add\s*na|add\s*nahi|kaun\s*kaun.*student|student\s*list|bachchon\s*ka\s*naam|papa\s*ka\s*naam)/i.test(
       trimmed
     );
 
-  // Merge step-by-step fields cleanly
+  // Merge step-by-step fields cleanly (including recent user history so multi-message inputs like "Samme" -> "Class 3 / 9525400122" work!)
+  const recentHistoryText = getRecentUserContextText(chatKey, 3, 15 * 60 * 1000);
   let classToken = hasActivePending ? pending.classToken || "" : "";
   let studentNameRaw = hasActivePending ? pending.studentNameRaw || "" : "";
-  const originalQuery = hasActivePending ? pending.originalQuery || trimmed : trimmed;
+  const originalQuery = hasActivePending ? pending.originalQuery || trimmed : (recentHistoryText ? `${recentHistoryText}\n${trimmed}` : trimmed);
 
   const incomingClass =
     hasActivePending && pending.stepWaiting === "CLASS"
       ? extractBareClassWhenAsked(trimmed)
-      : extractClassTokenFromQuery(trimmed);
+      : extractClassTokenFromQuery(trimmed) || extractClassTokenFromQuery(recentHistoryText);
   if (incomingClass) classToken = incomingClass;
 
-  // If user directly mentions a student name in incomingText (or is answering Step 2 Name)
-  const trimmedWords = extractCleanTokens(trimmed, 2);
+  // If user directly mentions a student name in incomingText or recent messages (or is answering Step 2 Name)
+  const combinedTextForName = recentHistoryText ? `${recentHistoryText}\n${trimmed}` : trimmed;
+  const trimmedWords = extractCleanTokens(combinedTextForName, 2);
   const trimmedWordSet = new Set(trimmedWords);
   if (!studentNameRaw) {
     if (hasActivePending && pending.stepWaiting === "NAME" && !/\b(father|pita|roll)\b/i.test(trimmed)) {
       const candidate = extractNameCandidateFromStep(trimmed);
       if (candidate) studentNameRaw = candidate;
     } else {
-      // Check if incoming text contains any known student name tokens (to auto-advance if Name+Class given in 1 msg)
       for (const entry of studentSearchIndex) {
         if (classToken && entry.classToken && classToken !== entry.classToken) continue;
         const firstTok = entry.nameTokens[0];
         if (
-          (entry.nameNorm.length >= 3 && trimmed.toLowerCase().includes(entry.nameNorm)) ||
+          (entry.nameNorm.length >= 3 && combinedTextForName.toLowerCase().includes(entry.nameNorm)) ||
           entry.nameTokens.every((t) => fuzzyWordMatch(t, trimmedWordSet)) ||
-          (firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, trimmedWordSet) && classToken)
+          (firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, trimmedWordSet) && (classToken || hasPersonalStudentIntent))
         ) {
           studentNameRaw = extractNameCandidateFromStep(trimmed) || entry.student.name;
           break;
@@ -2666,9 +2925,9 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
   }
 
   const classLabel = formatClassDisplay(classToken);
-  const combinedForVerify = hasActivePending ? `${originalQuery}\n${classLabel}\n${studentNameRaw}\n${trimmed}` : trimmed;
+  const combinedForVerify = hasActivePending ? `${originalQuery}\n${classLabel}\n${studentNameRaw}\n${trimmed}` : `${originalQuery}\n${classLabel}\n${studentNameRaw}`;
   const combinedLower = combinedForVerify.toLowerCase();
-  const nameQuerySource = studentNameRaw || trimmed;
+  const nameQuerySource = studentNameRaw || combinedForVerify;
   const nameWords = extractCleanTokens(nameQuerySource, 2);
   const nameWordSet = new Set(nameWords);
   const verifyWordSet = new Set(extractCleanTokens(hasActivePending && pending.stepWaiting === "VERIFY" ? trimmed : combinedForVerify, 2));
@@ -2934,13 +3193,22 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
     return null;
   }
 
-  const wantsFee = /(fee|fees|feee|dues|baki|bakaya|kitna\s*dena|kitna\s*jama|paisa|rupay|rasid|receipt|payment|pay|upi|clear)/i.test(lower);
+  const wantsFee = /(?:\b(?:fee|fees|feee|fe|fess|phis|dues?|baki|bakaya|paisa|paise|rupay|rasid|receipt|payment|pay|upi|clear|hisab)\b|kitna\s*(?:dena|jama|baki|fee|fees|paisa)|jama\s*karna)/i.test(lower);
   const wantsAttendance = /(attendance|present|absent|haziri|aaya|gaya|school\s*gaya|school\s*aaya)/i.test(lower);
   const wantsHomework = /(homework|home\s*work|\bhw\b|diary|copy)/i.test(lower);
-  const wantsResultOrBus = /(result|marks|exam|test|marksheet|timetable|time\s*table|bus|van|driver|route)/i.test(lower);
+  const wantsTimetable = /(timetable|time\s*table|period|routine|subject\s*kaun)/i.test(lower);
+  const wantsTeachers = /(teacher|class\s*teacher|madam|kaun\s*padhata|kaun\s*padhati)/i.test(lower);
+  const wantsResultOrBus = /(result|marks|exam|test|marksheet|bus|van|driver|route)/i.test(lower);
   const wantsNoticeOrHoliday = /(notice|holiday|chhutti\s*hai|band|khulega|calendar)/i.test(lower);
   const wantsFullCard =
-    didJustVerify && !wantsFee && !wantsAttendance && !wantsHomework && !wantsResultOrBus && !wantsNoticeOrHoliday;
+    didJustVerify &&
+    !wantsFee &&
+    !wantsAttendance &&
+    !wantsHomework &&
+    !wantsTimetable &&
+    !wantsTeachers &&
+    !wantsResultOrBus &&
+    !wantsNoticeOrHoliday;
 
   if (wantsFullCard || (wantsFee && wantsAttendance)) {
     const cards = students
@@ -2975,7 +3243,7 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
     );
   }
 
-  if (wantsFee && !wantsAttendance && !wantsHomework && !wantsResultOrBus) {
+  if (wantsFee && !wantsAttendance && !wantsHomework && !wantsResultOrBus && !wantsTimetable) {
     const feeReply = handleMenuOptionReply({
       chatKey,
       choice: 2,
@@ -2988,13 +3256,21 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
     return `${feeReply}${upiAddon}`;
   }
 
-  if ((wantsAttendance || wantsHomework) && !wantsFee && !wantsResultOrBus) {
+  if ((wantsAttendance || wantsHomework) && !wantsFee && !wantsResultOrBus && !wantsTimetable) {
     return handleMenuOptionReply({
       chatKey,
       choice: 1,
       isRegisteredParent: true,
       parentMatch,
     });
+  }
+
+  if (wantsTimetable && !wantsFee && !wantsAttendance && !wantsHomework) {
+    return formatTimetableReply(queryText, students.map((s) => s.className));
+  }
+
+  if (wantsTeachers && !wantsFee && !wantsAttendance && !wantsHomework) {
+    return formatTeachersReply(queryText, students.map((s) => s.className));
   }
 
   if (wantsResultOrBus && !wantsFee && !wantsAttendance && !wantsHomework) {
@@ -3007,12 +3283,7 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
   }
 
   if (wantsNoticeOrHoliday && !wantsFee && !wantsAttendance) {
-    return handleMenuOptionReply({
-      chatKey,
-      choice: 3,
-      isRegisteredParent: true,
-      parentMatch,
-    });
+    return formatHolidaysAndNoticesReply();
   }
 
   return null;
@@ -3033,7 +3304,7 @@ async function flushLogsToSupabase() {
         data: {
           id: "main",
           schoolId: SCHOOL_ID,
-          logs: cachedChatLogs.slice(0, 60),
+          logs: cachedChatLogs.slice(0, 300),
           updatedAt: new Date().toISOString(),
         },
         updated_at: new Date().toISOString(),
@@ -3054,20 +3325,39 @@ function recordChatLog({
   incomingText,
   replyPreview,
   needsFollowup = false,
+  senderRole,
 }) {
+  const numericSlotId = Number(slotId) || 1;
+  const cleanPhone = normalizePhone10(phone) || String(phone || "Unknown");
+  const slotLabel = String(liveConfig.slots?.[numericSlotId]?.label || `Number ${numericSlotId}`);
+  const dirEntry = cleanPhone.length === 10 ? parentDirectory?.[cleanPhone] : null;
+  const studentLabel =
+    dirEntry && Array.isArray(dirEntry.students) && dirEntry.students.length > 0
+      ? dirEntry.students
+          .slice(0, 2)
+          .map((s) => `${s.name}${s.className ? ` (${s.className})` : ""}`)
+          .join(", ")
+      : "";
+  const resolvedSenderName =
+    String(senderName || "").trim() || String(dirEntry?.parentName || "").trim() || "";
+
   const entry = {
     id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    slotId,
-    phone: phone || "Unknown",
-    senderName: senderName || "",
-    senderType: senderType || "VISITOR",
+    slotId: numericSlotId,
+    slotLabel,
+    chatKey: `${numericSlotId}:${cleanPhone}`,
+    phone: cleanPhone || "Unknown",
+    senderName: resolvedSenderName,
+    studentLabel,
+    senderType: senderType || (dirEntry ? "PARENT" : "VISITOR"),
     queryType: queryType || "AI",
-    incomingText: String(incomingText || "").slice(0, 220),
-    replyPreview: String(replyPreview || "").slice(0, 220),
+    senderRole: senderRole || "BOT",
+    incomingText: String(incomingText || "").slice(0, 700),
+    replyPreview: String(replyPreview || "").slice(0, 900),
     needsFollowup: Boolean(needsFollowup),
     createdAt: new Date().toISOString(),
   };
-  cachedChatLogs = [entry, ...cachedChatLogs].slice(0, 60);
+  cachedChatLogs = [entry, ...cachedChatLogs].slice(0, 300);
   if (logsFlushTimer) clearTimeout(logsFlushTimer);
   logsFlushTimer = setTimeout(() => {
     logsFlushTimer = null;
@@ -3320,6 +3610,71 @@ function formatStaffLeadsReply() {
   return `🎓 *Latest WhatsApp Admission Leads:*\n${lines.join("\n\n")}\n\n_Menu ke liye *0* bhejein._`;
 }
 
+function formatStaffStudentCardsReply(hits = []) {
+  const cards = hits
+    .slice(0, 4)
+    .map(
+      (s) =>
+        `• *${s.name}* (${s.className}${s.rollNo ? `, Roll ${s.rollNo}` : ""})\n` +
+        `  👤 Father: ${s.fatherName || "N/A"} | 📱 ${s.phones?.[0] || "N/A"}\n` +
+        `  💳 Fee: *${s.feeStatus || "Clear"}* | 📋 Attendance: ${s.todayAttendance || "N/A"}\n` +
+        `  📚 HW: ${s.latestHomework || "N/A"}` +
+        (s.latestExamResult ? `\n  🏆 Result: ${s.latestExamResult}` : "") +
+        (s.busInfo ? `\n  🚌 ${s.busInfo}` : "")
+    )
+    .join("\n\n");
+  return `🎓 *Student Record Match (${hits.length}):*\n\n${cards}\n\n_Menu ke liye *0* bhejein._`;
+}
+
+function formatStaffClassFeeReply(clsToken) {
+  if (!clsToken) return null;
+  const classEntries = studentSearchIndex.filter((entry) => entry.classToken === clsToken);
+  const classLabel = formatClassDisplay(clsToken);
+
+  if (classEntries.length === 0) {
+    return (
+      `📋 *${classLabel} Fee Summary:*\n` +
+      `Is class ka koi student record abhi synced nahi mila.\n\n` +
+      `_Sahi class likhein (jaise *fee class 5*, *fee nursery*) ya Menu ke liye *0* bhejein._`
+    );
+  }
+
+  const unpaid = classEntries
+    .filter((entry) => Number(entry.student?.pendingDueAmount || 0) > 0)
+    .sort((a, b) => Number(b.student?.pendingDueAmount || 0) - Number(a.student?.pendingDueAmount || 0));
+  const totalDue = unpaid.reduce((sum, entry) => sum + Number(entry.student?.pendingDueAmount || 0), 0);
+  const clearedCount = classEntries.length - unpaid.length;
+
+  if (unpaid.length === 0) {
+    return (
+      `✅ *${classLabel} Fee Summary (${classEntries.length} Students):*\n` +
+      `Sabhi *${classEntries.length}* students ki fee clear hai! Koi dues baki nahi hai.\n\n` +
+      `_Menu ke liye *0* bhejein._`
+    );
+  }
+
+  const lines = unpaid.slice(0, 15).map((entry, idx) => {
+    const s = entry.student;
+    const phone =
+      (Array.isArray(entry.registeredPhones) && entry.registeredPhones[0]) ||
+      s.parentMobile ||
+      "";
+    return (
+      `${idx + 1}. *${s.name}*${s.rollNo ? ` (Roll ${s.rollNo})` : ""} — *₹${Number(s.pendingDueAmount || 0).toLocaleString("en-IN")} baki*` +
+      `${phone ? ` | 📱 ${phone}` : ""}`
+    );
+  });
+  const moreLine = unpaid.length > 15 ? `\n_...aur ${unpaid.length - 15} aur students ki fee baki hai._` : "";
+
+  return (
+    `💰 *${classLabel} Fee & Baki Dues Summary:*\n` +
+    `• Total Students: *${classEntries.length}* | Fee Clear: *${clearedCount}* ✓ | Baki: *${unpaid.length}*\n` +
+    `• Kul Class Baki Dues: *₹${totalDue.toLocaleString("en-IN")}*\n\n` +
+    `*Baki Students List:*\n${lines.join("\n")}${moreLine}\n\n` +
+    `_Kisi ek student ki detail ke liye naam likhein (jaise *fee Rahul*) | Menu: *0*_`
+  );
+}
+
 function tryHandleStaffQuery({ slotId, chatKey, senderName, incomingText }) {
   const lower = String(incomingText || "").toLowerCase().trim();
   const choice = parseMenuOptionChoice(incomingText);
@@ -3335,11 +3690,56 @@ function tryHandleStaffQuery({ slotId, chatKey, senderName, incomingText }) {
     return `Theek hai *${senderName || "Sir"}*! Bot sirf is chat me ${formatPauseDurationLabel(liveConfig.humanPauseMinutes || 15)} ke liye pause ho gaya hai. Wapas chalu karne ke liye *#on* likhein.`;
   }
 
-  if (/(attendance|present|absent|haziri|kitne\s*bach|total\s*student|strength|class\s*\d+|nursery|nursary|\bnur\b|lkg|ukg)/i.test(lower)) {
+  const clsToken = extractClassTokenFromQuery(incomingText);
+  const nonClassTokens = extractStaffNonClassTokens(incomingText);
+  const wordCount = lower ? lower.split(/\s+/).length : 0;
+  const isComplexAdviceQuestion =
+    wordCount > 6 ||
+    /\b(kya\s*kare|suggest|samjhao|notice\s*likh|message\s*likh|draft|bata\s*dijiye\s*ki|kyu|kyon|kaise)\b/i.test(lower);
+  const asksOverallSchoolSummary = /\b(aaj\s*ka\s*collection|today.*collection|month.*collection|full\s*attendance|total\s*student|school\s*attendance|kitne\s*bach|strength|pending\s*dues\s*total|sabhi\s*class)\b/i.test(
+    lower
+  );
+  const hasFeeKeyword = /(?:\b(?:fee|fees|feee|fe|fess|phis|dues?|baki|bakaya|paisa|paise|jama|hisab|collection|kamai|rasid|receipt)\b|kitna\s*(?:jama|baki|dena|fee|fees))/i.test(
+    lower
+  );
+  const hasAttendanceKeyword = /\b(attendance|present|absent|haziri|kitne\s*bach|total\s*student|strength)\b/i.test(lower);
+
+  // Zero-AI shortcut 1: Class-wise fee dues ("fee class 5", "baki class 3", "dues nursery")
+  if (!isComplexAdviceQuestion && !asksOverallSchoolSummary && clsToken && hasFeeKeyword && nonClassTokens.length === 0) {
+    return formatStaffClassFeeReply(clsToken);
+  }
+
+  // Zero-AI shortcut 2: Student lookup ("fee rahul", "rahul dues", "baki samma", "fee rahul class 5")
+  const staffStudentHits =
+    !asksOverallSchoolSummary && nonClassTokens.length > 0
+      ? searchStudentsForStaff({ query: incomingText, classHint: clsToken })
+      : [];
+  if (staffStudentHits.length > 0 && !asksOverallSchoolSummary) {
+    if (!isComplexAdviceQuestion || geminiClients.length === 0) {
+      return formatStaffStudentCardsReply(staffStudentHits);
+    }
+    return null;
+  }
+
+  // Zero-AI shortcut 3: Explicit student name lookup that has no match ("fee xyz") -> clean reply (avoid wrong attendance!)
+  if (!isComplexAdviceQuestion && !asksOverallSchoolSummary && nonClassTokens.length > 0 && (hasFeeKeyword || /\b(student|detail|details|number|phone|father)\b/i.test(lower)) && wordCount <= 4) {
+    const searchedLabel = nonClassTokens.join(" ");
+    return (
+      `❌ *${searchedLabel}*${clsToken ? ` (${formatClassDisplay(clsToken)})` : ""} naam ka koi student record me nahi mila.\n\n` +
+      `• Sahi *Student Naam* likhein _(jaise *fee Samma*)_\n` +
+      `• Poori class ke dues dekhne ke liye *fee class 5* likhein\n` +
+      `• School collection summary ke liye *collection* ya *3* bhejein.`
+    );
+  }
+
+  if (hasAttendanceKeyword || (clsToken && !hasFeeKeyword)) {
     return formatStaffAttendanceReply(incomingText);
   }
-  if (/(collection|fee|paisa|dues|hisab|kamai|today.*fee)/i.test(lower)) {
-    return formatStaffFeeCollectionReply();
+  if (/^(fee|fees|feee|fe|fess|phis|dues?|baki|bakaya|paisa|paise|jama|hisab|kitna\s*jama)$/i.test(lower) || /(collection|fee\s*collection|total\s*dues|hisab|kamai|today.*fee|month.*fee)/i.test(lower)) {
+    return (
+      formatStaffFeeCollectionReply() +
+      `\n\n💡 _Kisi student ki fee ke liye *fee Rahul* aur poori class ke liye *fee class 5* likhein._`
+    );
   }
   if (/(lead|enquiry|inquiry|naya admission list)/i.test(lower)) {
     return formatStaffLeadsReply();
@@ -3635,6 +4035,162 @@ function buildExamTimetablesLines() {
         `${Array.isArray(t.subjects) && t.subjects.length > 0 ? `\n  ${t.subjects.join(" | ")}` : ""}`
     )
     .join("\n");
+}
+
+function formatTimetableReply(queryText = "", preferredClasses = []) {
+  const info = getSchoolInfoVars();
+  const clsToken = extractClassTokenFromQuery(queryText);
+  const prefTokens = new Set(
+    (Array.isArray(preferredClasses) ? preferredClasses : [])
+      .map((c) => normalizeClassToken(c))
+      .filter(Boolean)
+  );
+  const weekly = Array.isArray(syncedTimetables) ? syncedTimetables : [];
+  let matchedWeekly = weekly;
+  if (clsToken) {
+    matchedWeekly = weekly.filter((t) => normalizeClassToken(t.className) === clsToken);
+  } else if (prefTokens.size > 0) {
+    const sub = weekly.filter((t) => prefTokens.has(normalizeClassToken(t.className)));
+    if (sub.length > 0) matchedWeekly = sub;
+  }
+
+  const weeklyText = matchedWeekly
+    .slice(0, 4)
+    .map((tt) => {
+      const days = Object.entries(tt.schedule || {})
+        .slice(0, 6)
+        .map(([d, line]) => `  • *${d}:* ${line}`)
+        .join("\n");
+      return `📚 *${tt.className} Weekly Timetable:*\n${days || "  _(Schedule synced nahi hai)_"}`;
+    })
+    .join("\n\n");
+
+  const examText = buildExamTimetablesLines();
+  if (!weeklyText && !examText) {
+    return `📅 *${info.schoolName} Timetable:*\nAbhi koi naya Timetable app se sync nahi hai. Kripya school office *${info.contact}* par call karein.\n\n_Menu ke liye *0* bhejein._`;
+  }
+  return (
+    `📅 *${info.schoolName} — Timetable & Exam Schedule*\n\n` +
+    (weeklyText ? `${weeklyText}\n\n` : "") +
+    (examText ? `📝 *Upcoming Exam Timetable:*\n${examText}\n\n` : "") +
+    `_Kisi aur class ka timetable dekhne ke liye Class likhein (jaise Class 5 timetable) | Menu: *0*_`
+  );
+}
+
+function formatHolidaysAndNoticesReply() {
+  const info = getSchoolInfoVars();
+  const noticeBlock = buildNoticesBlock();
+  const holidays = Array.isArray(syncedHolidays) ? syncedHolidays : [];
+  const holidayLines =
+    holidays.length > 0
+      ? holidays
+          .slice(0, 10)
+          .map(
+            (h) =>
+              `• *${h.title}*: ${h.startDate}${h.endDate && h.endDate !== h.startDate ? ` se ${h.endDate}` : ""} (${h.days || 1} din)`
+          )
+          .join("\n")
+      : "";
+  return (
+    `${getIstGreeting()}! 🙏 *${info.schoolName} — Holidays & Notice Board*\n\n` +
+    `${noticeBlock}` +
+    (holidayLines ? `\n\n🗓️ *Aagami Chhuttiyan (School Holidays):*\n${holidayLines}` : "") +
+    `\n\n_Menu ke liye *0* bhejein._`
+  );
+}
+
+function formatTeachersReply(queryText = "", preferredClasses = []) {
+  const info = getSchoolInfoVars();
+  const teachers = Array.isArray(syncedTeachers) ? syncedTeachers : [];
+  if (teachers.length === 0) {
+    return `👩‍🏫 *${info.schoolName} Faculty:*\nTeachers list abhi sync nahi hai. Office Contact: *${info.contact}*\n\n_Menu ke liye *0* bhejein._`;
+  }
+  const clsToken = extractClassTokenFromQuery(queryText);
+  const qWords = extractCleanTokens(queryText, 3);
+  const prefTokens = new Set(
+    (Array.isArray(preferredClasses) ? preferredClasses : [])
+      .map((c) => normalizeClassToken(c))
+      .filter(Boolean)
+  );
+
+  let list = teachers;
+  if (clsToken) {
+    const byCls = teachers.filter((t) => normalizeClassToken(t.classTeacherOf || "") === clsToken);
+    if (byCls.length > 0) list = byCls;
+  } else if (qWords.length > 0) {
+    const byQuery = teachers.filter((t) => {
+      const hay = `${t.name || ""} ${(t.subjects || []).join(" ")} ${t.classTeacherOf || ""}`.toLowerCase();
+      return qWords.some((w) => hay.includes(w));
+    });
+    if (byQuery.length > 0) list = byQuery;
+  } else if (prefTokens.size > 0) {
+    const byPref = teachers.filter((t) => prefTokens.has(normalizeClassToken(t.classTeacherOf || "")));
+    if (byPref.length > 0) list = byPref;
+  }
+
+  const lines = list
+    .slice(0, 14)
+    .map(
+      (t) =>
+        `• *${t.name}*` +
+        `${t.classTeacherOf ? ` — Class Teacher: *${t.classTeacherOf}*` : ""}` +
+        `${Array.isArray(t.subjects) && t.subjects.length > 0 ? ` _(${t.subjects.join(", ")})_` : ""}`
+    )
+    .join("\n");
+  return `👩‍🏫 *${info.schoolName} — Teachers List:*\n\n${lines}\n\n_Menu ke liye *0* bhejein._`;
+}
+
+function formatBusRoutesQueryReply(queryText = "") {
+  const info = getSchoolInfoVars();
+  const routes = Array.isArray(syncedBusRoutes) ? syncedBusRoutes : [];
+  if (routes.length === 0) {
+    return `${getIstGreeting()}! 🙏 *${info.schoolName} Bus / Van:*\n${buildBusRoutesLines()}\n\nOffice: *${info.contact}* | _Menu: *0*_`;
+  }
+  const qWords = extractCleanTokens(queryText, 3);
+  let matched = [];
+  if (qWords.length > 0) {
+    matched = routes.filter((r) => {
+      const hay = `${r.routeName || ""} ${r.busNumber || ""} ${(r.stops || []).join(" ")}`.toLowerCase();
+      return qWords.some((w) => hay.includes(w));
+    });
+  }
+  const showList = matched.length > 0 ? matched : routes.slice(0, 8);
+  const lines = showList
+    .map(
+      (r) =>
+        `• *${r.routeName || r.busNumber}*${r.monthlyFee ? ` (₹${r.monthlyFee}/mo)` : ""}` +
+        `${r.driverName ? ` — Driver: ${r.driverName}${r.driverPhone ? ` (${r.driverPhone})` : ""}` : ""}` +
+        `${Array.isArray(r.stops) && r.stops.length > 0 ? `\n  Stops: ${r.stops.join(", ")}` : ""}`
+    )
+    .join("\n");
+  return (
+    `${getIstGreeting()}! 🙏 *${info.schoolName} — Bus / Van Routes` +
+    `${matched.length > 0 ? " (Aapke Gaon ke Liye)" : ""}:*\n\n` +
+    `${lines}\n\n_Gaon ka naam likh kar route check karein ya Menu ke liye *0* bhejein._`
+  );
+}
+
+function formatAddressContactReply() {
+  const info = getSchoolInfoVars();
+  return (
+    `📍 *${info.schoolName} — Pata & Office Contact*\n` +
+    `• Address: *${info.address}*\n` +
+    (info.locationUrl ? `• Google Map Location: ${info.locationUrl}\n` : "") +
+    `• Admin: *Nadim Sir* | Principal: Shahid Khan Sir | Director: Md. Ehsan Sir\n` +
+    `• Office Mobile: *${info.contact}*\n` +
+    `• Online Portal: ${info.portalUrl}\n\n` +
+    `_Main Menu ke liye *0* bhejein._`
+  );
+}
+
+function buildVisitorFeeDisambiguationReply(info) {
+  return (
+    `${getIstGreeting()}! 🙏 *${info.schoolName} — Fee Jankari*\n` +
+    `Kripya batayein aapko kis tarah ki fee jankari chahiye?\n\n` +
+    `1️⃣ *Naye Admission ka Fee Hisab* — Bas *Class* likhein _(jaise Nursery, LKG, Class 3)_\n` +
+    `2️⃣ *Padh Rahe Bachche ki Fee / Baki Dues / Slip* — *Bachche ka Naam + Class* ke saath *Registered Mobile No.* (ya Father Name / Roll No) bhejein.\n\n` +
+    `_(Sabhi class ka chart dekhne ke liye *all class fee chart* likhein | Main Menu: *0*)_`
+  );
 }
 
 function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatch }) {
@@ -4030,7 +4586,7 @@ async function refreshSchoolConfigFromSupabase() {
     }
 
     if (logsRes?.data?.data?.logs && Array.isArray(logsRes.data.data.logs)) {
-      cachedChatLogs = logsRes.data.data.logs.slice(0, 60);
+      cachedChatLogs = logsRes.data.data.logs.slice(0, 300);
     }
     if (leadsRes?.data?.data?.leads && Array.isArray(leadsRes.data.data.leads)) {
       cachedLeads = leadsRes.data.data.leads.slice(0, 100);
@@ -4334,11 +4890,176 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     dynamicContext += `\n[VERIFIED REGISTERED PARENT DETECTED]:\nParent Name: ${
       parentMatch.parentName || "Guardian"
     }\nEnrolled Children Live Data:\n  ${kidsSummary}\n(Note: Upar diya gaya saara live data parent ko seedha message me padh kar batao — fee slip par 100% shulk dikhta hai; normal students ko 10 tarikh tak jama karne par 5% discount milta hai, jabki Sibling Discount Account walon ko discount sirf 5 tarikh tak milta hai aur uske baad 100% fee lagti hai.)\n`;
+  } else if (senderPhone10 && getStaffSet().has(senderPhone10) && liveConfig.enableStaffAssistant !== false) {
+    dynamicContext += `\n[VERIFIED SCHOOL ADMIN / STAFF MEMBER]:\nAap Admin/Staff se baat kar rahe hain. Staff kisi bhi student (jaise "Samma", "Rohan Class 3"), class attendance, fee collection, ya school records ke baare me poochhe to \`search_school_app_data\` tool se turant ASLI record nikal kar poora jawab dein.\n`;
   } else {
-    dynamicContext += `\n[PUBLIC ENQUIRY GUIDELINES]:\nUpar diye gaye CLASS-WISE FEE CHART, SCHOOL FAQ/RULES, HOLIDAYS, DISCOUNT POLICY, BUS ROUTES, aur NOTICES me se vinamrata se seedha jawab do. Kisi student ka private data, students ki list ya Father Name kabhi mat batao. Agar koi naye number se kisi student ki attendance/fees/result maange to unhe Student ka Poora Naam + Class ke saath School me Registered Mobile Number (poora number ya uske aakhiri 4 ank), Father Name, ya Roll Number bhejne ko kaho. KABHI bhi message me "aapka number unknown/new visitor ke roop me darj hai" ya "hamare database me nahi hai" mat likhna. Agar koi class me bachchon ki sankhya (seat/strength) pooche to kaho ki har class me limited seats rakhi jaati hain aur Nursery se Class 10 tak admissions khule hain; seat availability ke liye office (${getSchoolInfoVars().contact}) me call ya visit karein.\n`;
+    dynamicContext += `\n[PUBLIC / UNVERIFIED VISITOR GUIDELINES]:\nUpar diye gaye CLASS-WISE FEE CHART, SCHOOL FAQ/RULES, HOLIDAYS, DISCOUNT POLICY, BUS ROUTES, aur NOTICES me se (ya \`search_school_app_data\` tool chala kar) vinamrata se seedha jawab do. Kisi student ka private data ya Father Name bina verification ke mat batao. Agar user kisi bachche (jaise "Samma", "Samme", "Fee slip") ke baare me poochhe to pehle \`search_school_app_data(category="student", ...)\` chalao — agar verify ho jaye to turant detail do, warna vinamrata se Bachche ka Naam + Class ke saath Registered Mobile Number (ya last 4 ank / Father Name / Roll No) maango. KABHI ye mat likhna ki "aapka number database me unknown/new visitor ke roop me darj hai".\n`;
   }
 
   return { dynamicContext, parentMatch, isRegisteredParent };
+}
+
+const SCHOOL_SEARCH_TOOL_DECLARATION = {
+  name: "search_school_app_data",
+  description:
+    "Search live synced SCHOOL+ App data: students (fees, dues, receipts, attendance, homework, exam result, bus info), class-wise fee chart, bus routes/stops, class timetables, teachers, holidays/notices, staff summary (for staff), and school rules/FAQ. Always call this when user asks about any student, class, bus village, teacher, timetable, holiday, or notice.",
+  parameters: {
+    type: "OBJECT",
+    properties: {
+      category: {
+        type: "STRING",
+        description:
+          "One of: 'student', 'fee_chart', 'bus', 'timetable', 'teachers', 'holidays_notices', 'staff_summary', 'school_info', 'all'",
+      },
+      query: {
+        type: "STRING",
+        description:
+          "Search keyword: student name (e.g. 'Samma', 'Samme'), village/stop name, teacher name, or general topic.",
+      },
+      classHint: {
+        type: "STRING",
+        description: "Optional class name or number (e.g. 'Nursery', 'LKG', '3', 'Class 8').",
+      },
+      verifyHint: {
+        type: "STRING",
+        description:
+          "Optional mobile number, last 4 digits, roll number, or father name provided by user to verify student access.",
+      },
+    },
+    required: ["category"],
+  },
+};
+
+function executeSchoolSearchTool({
+  args = {},
+  slotId,
+  chatKey,
+  senderPhone10,
+  senderName,
+  isWhitelistedStaff,
+  isRegisteredParent,
+  parentMatch,
+  incomingText,
+}) {
+  const category = String(args.category || "all").toLowerCase().trim();
+  const query = String(args.query || "").trim();
+  const classHint = String(args.classHint || "").trim();
+  const verifyHint = String(args.verifyHint || "").trim();
+  const info = getSchoolInfoVars();
+  const result = { category, ok: true };
+
+  if (category === "student" || category === "all") {
+    if (isWhitelistedStaff) {
+      const hits = searchStudentsForStaff({ query: query || incomingText, classHint });
+      result.students = hits;
+      result.studentAccess = "STAFF_FULL";
+      if (hits.length === 0) {
+        result.studentNote = "Is naam/class ka koi student synced records me nahi mila.";
+      }
+    } else {
+      const combinedVerifyInput = [query, classHint, verifyHint, incomingText].filter(Boolean).join("\n");
+      const freshSession = !isRegisteredParent
+        ? trySilentVerifyFromCombinedText({
+            slotId,
+            chatKey,
+            senderPhone10,
+            senderName,
+            incomingText: combinedVerifyInput,
+          })
+        : null;
+      const activeParent = freshSession || (isRegisteredParent ? parentMatch : null);
+      if (activeParent && Array.isArray(activeParent.students) && activeParent.students.length > 0) {
+        result.studentAccess = "VERIFIED_PARENT";
+        result.parentName = activeParent.parentName || "Parent";
+        result.students = activeParent.students;
+      } else {
+        const clsTok = classHint
+          ? extractBareClassWhenAsked(classHint) || normalizeClassToken(classHint)
+          : extractClassTokenFromQuery(combinedVerifyInput);
+        const searchWords = new Set(extractCleanTokens(`${query} ${getRecentUserContextText(chatKey, 3)} ${incomingText}`, 2));
+        let candidateCount = 0;
+        for (const entry of studentSearchIndex) {
+          if (clsTok && entry.classToken && entry.classToken !== clsTok) continue;
+          if (
+            (entry.nameNorm.length >= 3 && combinedVerifyInput.toLowerCase().includes(entry.nameNorm)) ||
+            entry.nameTokens.some((t) => t.length >= 3 && fuzzyWordMatch(t, searchWords))
+          ) {
+            candidateCount += 1;
+          }
+        }
+        result.studentAccess = "NEEDS_VERIFICATION";
+        result.matchingRecordsFound = candidateCount;
+        result.instruction =
+          candidateCount > 0
+            ? "Matching student record found in school, but privacy verification is required before showing fees/attendance/result. Politely ask the parent for Student's Class (if missing) AND Registered Mobile Number (full or last 4 digits), Father Name, or Roll Number."
+            : "No verified student match yet. Ask whether they want their enrolled child's details (ask for Child's Full Name, Class & Registered Mobile Number / Father Name) OR New Admission details (ask which Class).";
+      }
+    }
+  }
+
+  if (category === "fee_chart" || category === "all") {
+    const rows = getActiveFeeChartRows();
+    const matchedRow = classHint || query ? matchFeeChartRow(classHint || query, true) : null;
+    result.feeChart = matchedRow ? [matchedRow] : rows;
+    result.discountPolicy = syncedDiscountInfo || null;
+    result.upiInfo = syncedSchoolUpiInfo || null;
+  }
+
+  if (category === "bus" || category === "all") {
+    const qLower = query.toLowerCase();
+    const routes = Array.isArray(syncedBusRoutes) ? syncedBusRoutes : [];
+    const filtered = qLower
+      ? routes.filter(
+          (r) =>
+            String(r.routeName || "").toLowerCase().includes(qLower) ||
+            String(r.busNumber || "").toLowerCase().includes(qLower) ||
+            (Array.isArray(r.stops) && r.stops.some((st) => String(st || "").toLowerCase().includes(qLower)))
+        )
+      : [];
+    result.busRoutes = filtered.length > 0 ? filtered : routes.slice(0, 12);
+  }
+
+  if (category === "timetable" || category === "all") {
+    const clsTok = classHint ? normalizeClassToken(classHint) : "";
+    const tts = Array.isArray(syncedTimetables) ? syncedTimetables : [];
+    const filteredTt = clsTok
+      ? tts.filter((t) => normalizeClassToken(t.className) === clsTok || String(t.className || "").toLowerCase().includes(clsTok))
+      : tts.slice(0, 10);
+    result.weeklyTimetables = filteredTt;
+    result.examTimetables = Array.isArray(syncedExamTimetables) ? syncedExamTimetables.slice(0, 8) : [];
+  }
+
+  if (category === "teachers" || category === "all") {
+    const qLower = query.toLowerCase();
+    const clsTok = classHint ? normalizeClassToken(classHint) : "";
+    const teachers = Array.isArray(syncedTeachers) ? syncedTeachers : [];
+    const filtered = teachers.filter((t) => {
+      if (clsTok && normalizeClassToken(t.classTeacherOf || "") === clsTok) return true;
+      if (qLower && (String(t.name || "").toLowerCase().includes(qLower) || (t.subjects || []).some((s) => String(s).toLowerCase().includes(qLower)))) return true;
+      return !clsTok && !qLower;
+    });
+    result.teachers = (filtered.length > 0 ? filtered : teachers).slice(0, 20);
+  }
+
+  if (category === "holidays_notices" || category === "all") {
+    result.liveNotice = liveConfig.liveNotice || "";
+    result.notices = Array.isArray(syncedNotices) ? syncedNotices.slice(0, 8) : [];
+    result.holidays = Array.isArray(syncedHolidays) ? syncedHolidays.slice(0, 12) : [];
+  }
+
+  if (category === "staff_summary" && isWhitelistedStaff) {
+    result.staffSummary = syncedStaffSummary || null;
+    result.recentLeads = cachedLeads.slice(0, 8);
+  }
+
+  if (category === "school_info" || category === "all") {
+    result.schoolInfo = info;
+    result.sirStatus = getActiveSirStatusNote() || liveConfig.sirLiveStatus?.mode || "AUTO";
+    result.dailyRoutineChart = liveConfig.dailyRoutineChart || "";
+    result.faqKnowledge = liveConfig.schoolFaqKnowledge || "";
+  }
+
+  return result;
 }
 
 async function discoverActiveModelsForKey(entry) {
@@ -4393,7 +5114,7 @@ async function discoverActiveModelsForKey(entry) {
   }
 }
 
-async function generateContentWithRotation({ contents, systemInstruction, temperature, maxOutputTokens }) {
+async function generateContentWithRotation({ contents, systemInstruction, temperature, maxOutputTokens, tools }) {
   if (geminiClients.length === 0) {
     throw new Error("No Gemini API key configured");
   }
@@ -4403,20 +5124,54 @@ async function generateContentWithRotation({ contents, systemInstruction, temper
   let lastErr = null;
   let sawModelNotFound = false;
   const startIdx = geminiKeyCursor;
+  const safeMaxTokens = Math.max(1200, Number(maxOutputTokens || 1400));
 
   const tryCall = async (entry, idx, modelName) => {
-    const res = await entry.client.models.generateContent({
-      model: modelName,
-      contents,
-      config: {
+    const baseConfig = {
+      systemInstruction,
+      maxOutputTokens: safeMaxTokens,
+      ...(/helium|4-/i.test(modelName) ? {} : { temperature }),
+      ...(Array.isArray(tools) && tools.length > 0 ? { tools } : {}),
+    };
+
+    const withThinkingConfig = {
+      ...baseConfig,
+      ...(/2\.5|3\.5/i.test(modelName)
+        ? { thinkingConfig: { thinkingBudget: 0 } }
+        : /helium/i.test(modelName)
+        ? { thinkingConfig: { thinkingLevel: "LOW" } }
+        : {}),
+    };
+
+    try {
+      const res = await entry.client.models.generateContent({
+        model: modelName,
+        contents,
+        config: withThinkingConfig,
+      });
+      geminiKeyCursor = (idx + 1) % geminiClients.length;
+      workingGeminiModel = modelName;
+      return res;
+    } catch (firstErr) {
+      const errMsg = String(firstErr?.message || firstErr);
+      const isConfigReject = /400|INVALID_ARGUMENT|thinking|tool|temperature/i.test(errMsg);
+      if (!isConfigReject) throw firstErr;
+
+      // Graceful retry without thinkingConfig (and without temperature/tools if rejected)
+      const fallbackConfig = {
         systemInstruction,
-        temperature,
-        maxOutputTokens,
-      },
-    });
-    geminiKeyCursor = (idx + 1) % geminiClients.length;
-    workingGeminiModel = modelName;
-    return res;
+        maxOutputTokens: safeMaxTokens,
+        ...(Array.isArray(tools) && tools.length > 0 && !/tool/i.test(errMsg) ? { tools } : {}),
+      };
+      const res = await entry.client.models.generateContent({
+        model: modelName,
+        contents,
+        config: fallbackConfig,
+      });
+      geminiKeyCursor = (idx + 1) % geminiClients.length;
+      workingGeminiModel = modelName;
+      return res;
+    }
   };
 
   for (let mIdx = 0; mIdx < baseModels.length; mIdx += 1) {
@@ -4459,12 +5214,21 @@ async function generateContentWithRotation({ contents, systemInstruction, temper
 }
 
 function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOverride = "") {
-  const lower = String(incomingText || "").toLowerCase();
+  const lower = String(incomingText || "").toLowerCase().trim();
   const info = getSchoolInfoVars();
   const greet = getIstGreeting();
   const sirStatusNote = getActiveSirStatusNote();
   const { parentMatch, isRegisteredParent } = resolveParentContext(chatKeyOverride, senderPhone10);
   const ck = chatKeyOverride || (senderPhone10 ? `1:pn:${senderPhone10}` : "1:unknown");
+  const isStaff = Boolean(senderPhone10 && getStaffSet().has(senderPhone10) && liveConfig.enableStaffAssistant !== false);
+
+  // Staff fallback: direct student search or summary
+  if (isStaff) {
+    const hits = searchStudentsForStaff({ query: incomingText });
+    if (hits.length > 0) {
+      return formatStaffStudentCardsReply(hits);
+    }
+  }
 
   // If asking about Sir's availability/busy/driving/class
   if (/(sir|nadim|free|busy|driving|gaadi|class\s*me|baat\s*kar|call)/i.test(lower) && (sirStatusNote || liveConfig.dailyRoutineChart)) {
@@ -4476,24 +5240,43 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
     );
   }
 
-  // If registered parent asks attendance/fee/homework/result directly
+  // If registered parent asks attendance/fee/homework/result/timetable/teacher directly
   if (isRegisteredParent && parentMatch) {
-    if (/(fee|dues|rasid|receipt|paisa|kitna\s*baki)/i.test(lower)) {
-      return handleMenuOptionReply({ chatKey: ck, choice: 2, isRegisteredParent: true, parentMatch });
-    }
-    if (/(attendance|present|absent|haziri|homework|diary)/i.test(lower)) {
-      return handleMenuOptionReply({ chatKey: ck, choice: 1, isRegisteredParent: true, parentMatch });
-    }
-    if (/(result|exam|marks|bus|van|timetable)/i.test(lower)) {
-      return handleMenuOptionReply({ chatKey: ck, choice: 4, isRegisteredParent: true, parentMatch });
-    }
-    const studentNameHit = (parentMatch.students || []).some((s) => {
-      const fn = String(s?.name || "").toLowerCase().split(/\s+/)[0];
-      return fn && fn.length >= 3 && lower.includes(fn);
+    const directParentCard = tryBuildInstantParentDataReply({
+      chatKey: ck,
+      parentMatch,
+      queryText: incomingText,
+      didJustVerify: false,
     });
-    if (studentNameHit || /(detail|status|report|jankari|profile|batao)/i.test(lower)) {
-      return handleMenuOptionReply({ chatKey: ck, choice: 1, isRegisteredParent: true, parentMatch });
-    }
+    if (directParentCard) return directParentCard;
+    return handleMenuOptionReply({ chatKey: ck, choice: 1, isRegisteredParent: true, parentMatch });
+  }
+
+  // If unverified sender mentions a student name in school records -> safe verification prompt (never leak!)
+  if (!isStaff && !isRegisteredParent && hasMatchedStudentNameInText(incomingText)) {
+    return (
+      `${greet}! 🙏 *${info.schoolName}*\n\n` +
+      `Bachche ki live Fee / Attendance / Slip dekhne ke liye suraksha (privacy) ke taur par kripya *Bachche ka Naam + Class* ke saath inme se koi *EK* jankari bhejein:\n` +
+      `• *School me Registered Mobile Number* (poora ya aakhiri 4 ank)\n` +
+      `• *Father Name (Pita ka Naam)*, ya\n` +
+      `• *Roll Number*\n\n` +
+      `_(Naye admission ke liye Class ka naam likhein | Office: *${info.contact}*)_`
+    );
+  }
+
+  // Timetable & Exam schedule
+  if (/(timetable|time\s*table|period|routine|exam\s*date|exam\s*kab)/i.test(lower)) {
+    return formatTimetableReply(incomingText);
+  }
+
+  // Teachers / Class Teacher
+  if (/(teacher|class\s*teacher|madam|faculty|staff\s*list)/i.test(lower)) {
+    return formatTeachersReply(incomingText);
+  }
+
+  // Address / Google Map / Office Contact
+  if (/(address|pata|location|map|kahan\s*hai|contact|phone\s*number)/i.test(lower)) {
+    return formatAddressContactReply();
   }
 
   // Sibling / Fee Discount inquiry
@@ -4521,8 +5304,8 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
     );
   }
 
-  // Admission / Fee inquiry — give direct class fee breakdown (1-time vs annual vs monthly) or ask Class first!
-  if (/(admission|admition|admiton|dakhila|namankan|fee|fees|feee|charge|kharch|tuition|tution|monthly|kitna\s*lag)/i.test(lower)) {
+  // Admission / Fee inquiry — smart disambiguation on bare "fee", or exact Class breakdown
+  if (/(?:\b(?:admission|admition|admiton|dakhila|namankan|fee|fees|feee|fe|fess|phis|dues?|baki|bakaya|paisa|paise|jama|hisab|charge|kharch|tuition|tution|monthly)\b|kitna\s*(?:lag|jama|baki|dena|fee|fees|paisa))/i.test(lower)) {
     if (/(all\s*class|sabhi\s*class|poora\s*(?:fee\s*)?chart|full\s*chart|complete\s*(?:fee\s*)?chart)/i.test(lower)) {
       return (
         `${greet}! 🙏 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n` +
@@ -4538,15 +5321,16 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
     if (ck) {
       awaitingFeeClassMap.set(ck, { at: Date.now() });
     }
-    return buildAskFeeClassPrompt(info);
+    const isExplicitAdmission = /(new\s*admission|naya\s*admission|admission|admition|admiton|dakhila|namankan)/i.test(lower);
+    return isExplicitAdmission ? buildAskFeeClassPrompt(info) : buildVisitorFeeDisambiguationReply(info);
   }
 
   if (/(bus|van|transport|gaadi|stop|route)/i.test(lower)) {
-    return `${greet}! 🙏 *${info.schoolName} Bus / Van Routes:*\n\n${buildBusRoutesLines()}\n\n_Menu ke liye *0* bhejein._`;
+    return formatBusRoutesQueryReply(incomingText);
   }
 
   if (/(notice|chhutti|chutti|holiday|band|khulega)/i.test(lower)) {
-    return `${greet}! 🙏 *${info.schoolName}:*\n\n${buildNoticesBlock()}\n\n_Menu ke liye *0* bhejein._`;
+    return formatHolidaysAndNoticesReply();
   }
 
   return (
@@ -4560,6 +5344,7 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
 
 async function parseAndExecuteActionTag({
   slotId,
+  chatKey = "",
   rawReplyText,
   senderPhone10,
   senderName,
@@ -4570,7 +5355,7 @@ async function parseAndExecuteActionTag({
   const tagRegex = /\[\[ACTION_JSON:([\s\S]*?)\]\]/i;
   const match = String(rawReplyText || "").match(tagRegex);
   const cleanReply = String(rawReplyText || "").replace(tagRegex, "").trim();
-  if (!match || liveConfig.enableAiActions === false) {
+  if (!match) {
     return { cleanReply, actionExecuted: false, queryTag: null };
   }
 
@@ -4585,6 +5370,9 @@ async function parseAndExecuteActionTag({
   }
 
   const actionType = String(parsed.type).toUpperCase();
+  if (liveConfig.enableAiActions === false && actionType !== "PERSONAL_PAUSE") {
+    return { cleanReply, actionExecuted: false, queryTag: null };
+  }
   const kids = isRegisteredParent && Array.isArray(parentMatch?.students) ? parentMatch.students : [];
   const rawStudentHint = String(parsed.studentName || "").trim();
   const wantsAllChildren =
@@ -4657,6 +5445,32 @@ async function parseAndExecuteActionTag({
     }
   }
 
+  if (actionType === "NEW_LEAD" && liveConfig.leadCaptureEnabled !== false) {
+    const detailText = String(
+      parsed.summary ||
+        parsed.reason ||
+        [parsed.studentName ? `Student: ${parsed.studentName}` : "", parsed.className ? `Class: ${parsed.className}` : "", parsed.village ? `Village: ${parsed.village}` : ""]
+          .filter(Boolean)
+          .join(" | ") ||
+        "Admission Enquiry"
+    ).slice(0, 300);
+    await saveNewAdmissionLead({
+      slotId,
+      phone: senderPhone10 || "Unknown",
+      senderName: senderName || "WhatsApp Visitor",
+      details: detailText,
+    });
+    await sendSirEscalationAlert({
+      slotId,
+      fromPhone10: senderPhone10,
+      senderName: senderName || "Visitor",
+      senderType: "VISITOR",
+      title: "New Admission Lead",
+      summary: detailText,
+    });
+    return { cleanReply, actionExecuted: true, queryTag: "LEAD" };
+  }
+
   if (actionType === "GATE_PASS" || actionType === "COMPLAINT" || actionType === "SIR_ALERT" || actionType === "LEAVE_APPLY") {
     const mappedType =
       actionType === "GATE_PASS"
@@ -4693,6 +5507,74 @@ async function parseAndExecuteActionTag({
     return { cleanReply, actionExecuted: true, queryTag: mappedType };
   }
 
+  if (actionType === "PERSONAL_PAUSE" && senderType !== "STAFF" && chatKey) {
+    const pause24hMs = 24 * 60 * 60 * 1000;
+    humanPausedUntil.set(chatKey, Math.max(humanPausedUntil.get(chatKey) || 0, Date.now() + pause24hMs));
+    awaitingFeeClassMap.delete(chatKey);
+    awaitingLeadCapture.delete(chatKey);
+    scheduleChatStatePersist();
+
+    const sirNote = getActiveSirStatusNote();
+    let finalCleanReply =
+      cleanReply ||
+      `Yeh personal message lag raha hai 🙏 *NSTA AI* is chat me 24 ghante ke liye pause kar diya gaya hai — Sir free hote hi khud aapko reply karenge.`;
+    if (sirNote && !finalCleanReply.toLowerCase().includes(sirNote.slice(0, 18).toLowerCase())) {
+      finalCleanReply = `${finalCleanReply}\n\nℹ️ ${sirNote}`;
+    }
+
+    const summaryText = String(parsed.summary || parsed.reason || "Personal chat — AI 24h paused").slice(0, 260);
+    await sendSirEscalationAlert({
+      slotId,
+      fromPhone10: senderPhone10,
+      senderName: parentMatch?.parentName || senderName || "Contact",
+      senderType,
+      title: "Personal Msg (AI Paused)",
+      summary: summaryText,
+    });
+    return { cleanReply: finalCleanReply, actionExecuted: true, queryTag: "PERSONAL_PAUSED" };
+  }
+
+  if (actionType === "SEND_PDF" && isRegisteredParent && parentMatch) {
+    return {
+      cleanReply: cleanReply || "",
+      actionExecuted: true,
+      queryTag: "ON_DEMAND_PDF",
+      requestPdfSlip: true,
+    };
+  }
+
+  if (actionType === "APP_DATA") {
+    const dt = String(parsed.dataType || "").toUpperCase();
+    const qText = [parsed.className, parsed.query].filter(Boolean).join(" ");
+    const info = getSchoolInfoVars();
+    let appBlock = "";
+    if (dt === "TIMETABLE") {
+      appBlock = formatTimetableReply(qText, (parentMatch?.students || []).map((s) => s.className));
+    } else if (dt === "BUS") {
+      appBlock = formatBusRoutesQueryReply(qText);
+    } else if (dt === "HOLIDAYS") {
+      appBlock = formatHolidaysAndNoticesReply();
+    } else if (dt === "TEACHERS") {
+      appBlock = formatTeachersReply(qText, (parentMatch?.students || []).map((s) => s.className));
+    } else if (dt === "ADDRESS") {
+      appBlock = formatAddressContactReply();
+    } else if (dt === "FEE_CHART") {
+      const row = qText ? matchFeeChartRow(qText, true) : null;
+      appBlock = row
+        ? formatSingleClassAdmissionEstimate(row, info)
+        : `🎓 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n${buildFeeChartLines()}\n\n_Office: *${info.contact}* | Menu: *0*_`;
+    } else if ((dt === "STUDENT_CARD" || dt === "STUDENT_FEE") && isRegisteredParent && parentMatch) {
+      appBlock =
+        dt === "STUDENT_FEE"
+          ? handleMenuOptionReply({ chatKey, choice: 2, isRegisteredParent: true, parentMatch }) || ""
+          : tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText: "", didJustVerify: true }) || "";
+    }
+    if (appBlock) {
+      const merged = cleanReply ? `${cleanReply}\n\n${appBlock}` : appBlock;
+      return { cleanReply: merged, actionExecuted: true, queryTag: `HYBRID_${dt || "DATA"}` };
+    }
+  }
+
   return { cleanReply, actionExecuted: false, queryTag: null };
 }
 
@@ -4700,63 +5582,141 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
   const fallbackReply = buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKey);
 
   if (geminiClients.length === 0) {
-    return { reply: fallbackReply, needsFollowup: false, queryTag: "AI" };
+    return { reply: fallbackReply, needsFollowup: false, queryTag: "AI_FALLBACK", geminiFailed: true };
   }
 
-  const { dynamicContext, parentMatch, isRegisteredParent } = buildSchoolContextBlock(senderPhone10, chatKey);
+  const isWhitelistedStaff = senderType === "STAFF";
+  let { dynamicContext, parentMatch, isRegisteredParent } = buildSchoolContextBlock(senderPhone10, chatKey);
+
+  // Pre-fetch matching student records into context so Gemini answers in 1 single API call (saving 50% quota!)
+  let usedPreFetch = false;
+  if (isWhitelistedStaff) {
+    const staffClassHint = extractClassTokenFromQuery(incomingText);
+    const staffHits = searchStudentsForStaff({ query: incomingText, classHint: staffClassHint });
+    if (staffHits.length > 0) {
+      usedPreFetch = true;
+      dynamicContext += `\n[PRE-FETCHED STAFF STUDENT LOOKUP (${staffHits.length} matches)]:\n${JSON.stringify(staffHits).slice(0, 2600)}\n(Seedha upar diye gaye record se jawab dein — dobara search tool chalane ki zaroorat nahi jab tak koi aur naam na puchha jaye.)\n`;
+    }
+  } else if (!isRegisteredParent) {
+    const recentCombined = [getRecentUserContextText(chatKey, 3, 15 * 60 * 1000), incomingText].filter(Boolean).join("\n");
+    if (hasMatchedStudentNameInText(recentCombined)) {
+      usedPreFetch = true;
+      dynamicContext += `\n[PRE-FETCHED STUDENT MATCH HINT]: School records me is naam ka student maujood hai, par privacy ke liye abhi verify nahi hua hai. Bina verification student/father/fee data mat dikhana; vinamrata se Class + Registered Mobile Number (ya last 4 ank / Father Name / Roll No) maang lein.\n`;
+    }
+  }
+
   const history = chatHistoryMap.get(chatKey) || [];
   const formattedHistory = history
-    .slice(-6)
+    .slice(-10)
     .map((h) => `${h.role === "user" ? "User" : "Assistant"}: ${h.text}`)
     .join("\n");
 
+  const hybridDataRule = `\n[1-CALL HYBRID MODE RULE]: Zaroori school data upar pehle se diya hua hai — koshish karo ki 1 hi jawab me seedha poora answer de do. Agar verified parent apna Fee Slip / Demand Slip PDF maange, to sirf 1 line likh kar aakhir me [[ACTION_JSON:{"type":"SEND_PDF"}]] laga do (App turant PDF bhej dega). Agar poora Timetable / Bus Routes / Holidays / Teachers / All-Class Fee Chart / Student Card dikhana ho to chhote intro ke baad [[ACTION_JSON:{"type":"APP_DATA","dataType":"TIMETABLE"|"BUS"|"HOLIDAYS"|"TEACHERS"|"FEE_CHART"|"ADDRESS"|"STUDENT_CARD"|"STUDENT_FEE","className":"optional class","query":"optional keyword"}]] laga sakte ho taaki App 100% sahi chart format karke bhej de.`;
+
+  const personalRule = !isWhitelistedStaff
+    ? `\n[PERSONAL MESSAGE AUTO-PAUSE RULE]: Agar user ka naya message school, admission, fees, slip, student, attendance, homework, result, bus, timing, teacher, leave/chhutti (bimar/shadi/gaav), ya pichhli school baatcheet se BILKUL ALAG koi saaf-suthra personal/private/dost/family baat hai (jaise "kahan ho bhai", "kal milte hain", "ghar aa jao", "personal paisa/udhar", "party/personal kaam"), to vinamrata se likho:\n"Yeh personal message lag raha hai 🙏 *NSTA AI* is chat me 24 ghante ke liye pause kar diya gaya hai — Sir free hote hi khud aapko reply karenge."\nAur jawab ke bilkul aakhir me ek line chhodkar sirf ye tag lagao: [[ACTION_JSON:{"type":"PERSONAL_PAUSE","summary":"1 line summary"}]]\n(DHYAN RAHE: Kisi bhi student ka naam, class, mobile number, fee, admission, leave message, YA ajeeb/galat spelling/samajh me na aane wale random shabdon (jaise "asdfg", "xyz", adhura/bematlab text) par PERSONAL_PAUSE KABHI mat lagana! Agar message bilkul samajh me na aaye ya galat meaning ho, to bina AI pause kiye pyaar se likho: "Kripya apna sawal thoda saaf likhein — jaise Admission, Fee, Attendance, Bus ya Sir se baat — ya Main Menu dekhne ke liye *0* bhejein.")`
+    : "";
+
   const actionInstruction =
     liveConfig.enableAiActions !== false
-      ? `\n[2-WAY ACTION TAGGING RULE]: Agar user (1) chhutti / leave maang raha hai, ya (2) Gate Pass / Early Pickup maang raha hai, ya (3) koi shikayat/complaint kar raha hai, ya (4) aisa zaroori kaam hai jisme Admin/Principal Sir ka personal faisla zaroori hai (jaise 3 bachchon ka special fee discount approve karna, TC lena, urgent callback), to apne normal WhatsApp jawab ke bilkul aakhir me ek line chhodkar sirf ek JSON tag likho:\n[[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT","studentName":"child ka naam ya 'ALL' agar sabhi bachchon ke liye ho","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"short reason","summary":"1 line Hindi/Hinglish summary for Sir"}]]\n(Samanya sawalon par ye tag MAT lagana.)`
-      : "";
+      ? `\n[2-WAY ACTION TAGGING RULE]: Agar user (1) chhutti / leave maang raha hai, ya (2) Gate Pass / Early Pickup maang raha hai, ya (3) koi shikayat/complaint kar raha hai, ya (4) naye admission enquiry ke liye apna/bachche ka naam, class, gaon ya phone number de raha hai, ya (5) Admin/Principal Sir ka personal faisla zaroori hai, to apne normal WhatsApp jawab ke bilkul aakhir me ek line chhodkar sirf ek JSON tag likho:\n[[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT"|"NEW_LEAD","studentName":"child ka naam ya 'ALL'","className":"optional class","village":"optional gaon","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"short reason","summary":"1 line Hindi/Hinglish summary for Sir"}]]\n(Samanya sawalon par ye tag MAT lagana.)${hybridDataRule}${personalRule}`
+      : `${hybridDataRule}${personalRule}`;
 
   const finalPrompt = `${dynamicContext}${actionInstruction}${
-    formattedHistory ? `\nPichhli Baatcheet:\n${formattedHistory}\n` : ""
+    formattedHistory ? `\nPichhli Baatcheet (Recent Chat History):\n${formattedHistory}\n` : ""
   }\nNaya WhatsApp Message: "${incomingText}"`;
 
   try {
-    const response = await generateContentWithRotation({
-      contents: finalPrompt,
+    const tools = usedPreFetch ? undefined : [{ functionDeclarations: [SCHOOL_SEARCH_TOOL_DECLARATION] }];
+    let contents = [{ role: "user", parts: [{ text: finalPrompt }] }];
+    let response = await generateContentWithRotation({
+      contents,
       systemInstruction: liveConfig.systemPrompt,
-      temperature: 0.35,
-      maxOutputTokens: 560,
+      temperature: 0.4,
+      maxOutputTokens: 1500,
+      tools,
     });
 
-    const rawReplyText = String(response?.text || "").trim();
-    if (!rawReplyText) return { reply: fallbackReply, needsFollowup: false, queryTag: "AI" };
+    // Execute live App Search tool calls only if Gemini specifically requests additional search
+    for (let round = 0; round < 2; round += 1) {
+      const fnCalls = Array.isArray(response?.functionCalls) ? response.functionCalls : [];
+      if (fnCalls.length === 0) break;
 
-    const { cleanReply, actionExecuted, queryTag } = await parseAndExecuteActionTag({
+      const modelContent = response?.candidates?.[0]?.content;
+      if (!modelContent) break;
+
+      const toolResponses = fnCalls.map((fc) => {
+        const output =
+          fc?.name === "search_school_app_data"
+            ? executeSchoolSearchTool({
+                args: fc.args || {},
+                slotId,
+                chatKey,
+                senderPhone10,
+                senderName,
+                isWhitelistedStaff,
+                isRegisteredParent: resolveParentContext(chatKey, senderPhone10).isRegisteredParent,
+                parentMatch: resolveParentContext(chatKey, senderPhone10).parentMatch,
+                incomingText,
+              })
+            : { ok: false, error: `Unknown tool: ${fc?.name || ""}` };
+        recordDebugEvent(slotId, "AI_TOOL_SEARCH", {
+          category: String(fc?.args?.category || "all"),
+          query: String(fc?.args?.query || "").slice(0, 40),
+        });
+        return {
+          functionResponse: {
+            name: fc.name,
+            response: output,
+          },
+        };
+      });
+
+      contents = [...contents, modelContent, { role: "user", parts: toolResponses }];
+      response = await generateContentWithRotation({
+        contents,
+        systemInstruction: liveConfig.systemPrompt,
+        temperature: 0.4,
+        maxOutputTokens: 1500,
+        tools,
+      });
+    }
+
+    const rawReplyText = String(response?.text || "").trim();
+    if (!rawReplyText) return { reply: fallbackReply, needsFollowup: false, queryTag: "AI_FALLBACK", geminiFailed: true };
+
+    const latestCtx = resolveParentContext(chatKey, senderPhone10);
+    const { cleanReply, actionExecuted, queryTag, requestPdfSlip } = await parseAndExecuteActionTag({
       slotId,
+      chatKey,
       rawReplyText,
       senderPhone10,
       senderName,
       senderType,
-      parentMatch,
-      isRegisteredParent,
+      parentMatch: latestCtx.parentMatch || parentMatch,
+      isRegisteredParent: latestCtx.isRegisteredParent || isRegisteredParent,
     });
 
-    const finalReply = cleanReply || fallbackReply;
+    const finalReply = cleanReply || (requestPdfSlip ? "" : fallbackReply);
+    const nowAt = Date.now();
     const updatedHistory = [
       ...history,
-      { role: "user", text: incomingText },
-      { role: "bot", text: finalReply },
-    ].slice(-6);
+      { role: "user", text: incomingText, at: nowAt },
+      ...(finalReply ? [{ role: "bot", text: finalReply, at: nowAt }] : []),
+    ].slice(-10);
     chatHistoryMap.set(chatKey, updatedHistory);
 
     return {
       reply: finalReply,
       needsFollowup: actionExecuted,
       queryTag: queryTag || "AI",
+      requestPdfSlip: Boolean(requestPdfSlip),
+      geminiFailed: false,
     };
   } catch (err) {
     console.warn(`[Slot ${slotId}] Gemini text reply fallback:`, err?.message || err);
     recordDebugEvent(slotId, "GEMINI_ERROR", { error: String(err?.message || err).slice(0, 120) });
-    return { reply: fallbackReply, needsFollowup: false, queryTag: "AI" };
+    return { reply: fallbackReply, needsFollowup: false, queryTag: "AI_FALLBACK", geminiFailed: true };
   }
 }
 
@@ -4807,7 +5767,7 @@ REPLY: <${
       ],
       systemInstruction: liveConfig.systemPrompt,
       temperature: 0.25,
-      maxOutputTokens: 480,
+      maxOutputTokens: 1200,
     });
 
     const raw = String(response?.text || "").trim();
@@ -5056,11 +6016,7 @@ REPLY: <${
     }
 
     if (reply) {
-      const history = chatHistoryMap.get(chatKey) || [];
-      chatHistoryMap.set(
-        chatKey,
-        [...history, { role: "user", text: `[Photo]: ${summary}` }, { role: "bot", text: reply }].slice(-6)
-      );
+      recordChatHistoryTurn(chatKey, `[Photo]: ${summary}`, reply);
     }
 
     return { intent, summary, reply };
@@ -5111,7 +6067,7 @@ REPLY: <${
       ],
       systemInstruction: liveConfig.systemPrompt,
       temperature: 0.3,
-      maxOutputTokens: 460,
+      maxOutputTokens: 1200,
     });
 
     const raw = String(response?.text || "").trim();
@@ -5126,6 +6082,7 @@ REPLY: <${
 
     const { cleanReply, actionExecuted } = await parseAndExecuteActionTag({
       slotId,
+      chatKey,
       rawReplyText: rawReply,
       senderPhone10,
       senderName,
@@ -5135,11 +6092,7 @@ REPLY: <${
     });
 
     const reply = cleanReply || rawReply;
-    const history = chatHistoryMap.get(chatKey) || [];
-    chatHistoryMap.set(
-      chatKey,
-      [...history, { role: "user", text: `[Voice]: ${transcript}` }, { role: "bot", text: reply }].slice(-6)
-    );
+    recordChatHistoryTurn(chatKey, `[Voice]: ${transcript}`, reply);
 
     return { transcript, reply, needsFollowup: actionExecuted };
   } catch (err) {
@@ -5457,6 +6410,29 @@ async function startWhatsAppSlot(slotId) {
             scheduleChatStatePersist();
             markFollowupSkippedByHuman(chatKey, chatPhone10);
             recordDebugEvent(slotId, "IGNORED_FROM_ME", { hasText: Boolean(incomingText), phone: chatPhone10 || "" });
+            if (!isOwnChat && chatPhone10 && incomingText) {
+              const hasKnownSchoolContext =
+                Boolean(parentDirectory?.[chatPhone10]) ||
+                cachedChatLogs.some(
+                  (l) =>
+                    Number(l.slotId || 1) === Number(slotId) &&
+                    l.phone === chatPhone10 &&
+                    l.queryType !== "PERSONAL_PAUSED"
+                );
+              if (hasKnownSchoolContext) {
+                const pDir = parentDirectory?.[chatPhone10];
+                recordChatLog({
+                  slotId,
+                  phone: chatPhone10,
+                  senderName: pDir?.parentName || "",
+                  senderType: pDir ? "PARENT" : "VISITOR",
+                  queryType: "SIR_MANUAL",
+                  senderRole: "SIR",
+                  incomingText: "",
+                  replyPreview: incomingText,
+                });
+              }
+            }
             continue;
           }
 
@@ -5469,6 +6445,29 @@ async function startWhatsAppSlot(slotId) {
           const pausedUntil = humanPausedUntil.get(chatKey) || 0;
           if (Date.now() < pausedUntil) {
             recordDebugEvent(slotId, "IGNORED_HUMAN_PAUSED", { phone: senderPhone10 || "" });
+            if (incomingText && senderPhone10) {
+              const hasKnownSchoolContext =
+                Boolean(parentDirectory?.[senderPhone10]) ||
+                cachedChatLogs.some(
+                  (l) =>
+                    Number(l.slotId || 1) === Number(slotId) &&
+                    l.phone === senderPhone10 &&
+                    l.queryType !== "PERSONAL_PAUSED"
+                );
+              if (hasKnownSchoolContext) {
+                const pDir = parentDirectory?.[senderPhone10];
+                recordChatLog({
+                  slotId,
+                  phone: senderPhone10,
+                  senderName: msg.pushName || pDir?.parentName || "",
+                  senderType: pDir ? "PARENT" : "VISITOR",
+                  queryType: "PAUSED_INBOUND",
+                  senderRole: "PARENT_ONLY",
+                  incomingText,
+                  replyPreview: "",
+                });
+              }
+            }
             continue;
           }
 
@@ -5705,6 +6704,7 @@ async function startWhatsAppSlot(slotId) {
             });
             if (staffReply) {
               await sendAndTrack(staffReply);
+              recordChatHistoryTurn(chatKey, incomingText, staffReply);
               recordChatLog({
                 slotId,
                 phone: senderPhone10,
@@ -5718,124 +6718,100 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 7: Smart Admission Lead Capture Follow-up (Only capture when message has lead/contact info, NOT when asking a school FAQ or selecting a class!)
-          const pendingLead = awaitingLeadCapture.get(chatKey);
+          // Rule 7: Smart Multi-Turn Student Verification (runs FIRST before menu/fee traps!)
           const pendingFeeClass = awaitingFeeClassMap.get(chatKey);
           const hasActiveFeeClassPrompt = Boolean(pendingFeeClass && Date.now() - pendingFeeClass.at < 20 * 60 * 1000);
           const choiceNum = parseMenuOptionChoice(incomingText);
-          const looksLikeClassSelection = Boolean(matchFeeChartRow(incomingText, hasActiveFeeClassPrompt));
-          const looksLikeVisitorQuestion =
-            incomingText.includes("?") ||
-            looksLikeClassSelection ||
-            /\b(kitna|kitni|kitne|kya|kab|kaise|kahan|hoga|milega|jayegi|aayegi|lagta|lagti|fee|fees|feee|tuition|tution|admission|admition|bus|van|timing|time|uniform|dress|document|documents|syllabus|book|books|discount|concession|seat|seats|holiday|chhutti|chutti|result|exam|teacher)\b/i.test(
-              incomingText
-            );
-          const hasExplicitLeadDetails = /\b(naam|name|mera|my\s*name|gaon|gaav|gram|village|father|pita|ward|beta|beti|address|pata|call\s*me|call\s*kar)\b/i.test(
-            incomingText
-          );
-          if (
-            pendingLead &&
-            Date.now() - pendingLead.at < 20 * 60 * 1000 &&
-            !hasActiveFeeClassPrompt &&
-            !looksLikeClassSelection &&
-            !isRegisteredParent &&
-            choiceNum === null &&
-            !isGreetingOrMenuCommand(incomingText) &&
-            (!looksLikeVisitorQuestion || hasExplicitLeadDetails)
-          ) {
-            awaitingLeadCapture.delete(chatKey);
-            await saveNewAdmissionLead({
-              slotId,
-              phone: senderPhone10 || chatJid.split("@")[0],
-              senderName: senderName || "WhatsApp Visitor",
-              details: incomingText,
-            });
-            await sendSirEscalationAlert({
-              slotId,
-              fromPhone10: senderPhone10,
-              senderName: senderName || "Visitor",
-              senderType: "VISITOR",
-              title: "New Admission Lead",
-              summary: incomingText,
-            });
-            const confirmMsg =
-              `Dhanyawad ji! 🙏 Aapki admission enquiry School Office me darj ho gayi hai.\n` +
-              `Hamari team jald hi aapse sampark karegi.\n\n_Main Menu ke liye *0* bhejein._`;
-            await sendAndTrack(confirmMsg);
-            recordChatLog({
-              slotId,
-              phone: senderPhone10,
-              senderName: senderName || "Admission Lead",
-              senderType: "VISITOR",
-              queryType: "LEAD",
-              incomingText,
-              replyPreview: confirmMsg,
-              needsFollowup: true,
-            });
-            continue;
-          }
-
-          // Rule 7b: Safe 2-Step Verification for Unregistered / Alternate Parent Numbers (skip when answering Fee Class prompt)
           let effectiveIncomingText = incomingText;
           let verifiedBannerPrefix = "";
           let didJustVerify = false;
-          if (!isWhitelistedStaff && !isRegisteredParent && !(hasActiveFeeClassPrompt && looksLikeClassSelection)) {
-            const altOutcome = await tryVerifyOrPromptAlternateParent({
+
+          if (!isWhitelistedStaff && !isRegisteredParent) {
+            const silentMatch = trySilentVerifyFromCombinedText({
               slotId,
               chatKey,
               senderPhone10,
               senderName,
               incomingText,
             });
-            if (altOutcome.handled) {
-              await sendAndTrack(altOutcome.reply);
-              recordChatLog({
-                slotId,
-                phone: senderPhone10,
-                senderName,
-                senderType: "VISITOR",
-                queryType: "ALT_VERIFY",
-                incomingText,
-                replyPreview: altOutcome.reply,
-              });
-              continue;
-            }
-            if (altOutcome.justVerified && altOutcome.verifiedSession) {
-              parentMatch = altOutcome.verifiedSession;
+            if (silentMatch) {
+              parentMatch = silentMatch;
               isRegisteredParent = true;
               senderType = "PARENT";
               didJustVerify = true;
-              effectiveIncomingText = altOutcome.forwardText || incomingText;
+              awaitingFeeClassMap.delete(chatKey);
+              awaitingLeadCapture.delete(chatKey);
               const vKids = (parentMatch.students || []).map((s) => `${s.name} (${s.className})`).join(", ");
               verifiedBannerPrefix = `✅ *Verification Poora — 100% ${makeProgressBar(100)}*\n(${vKids})\n\n`;
+            } else if (geminiClients.length === 0) {
+              // Offline fallback: use structured 3-step prompt only when Gemini AI is unavailable
+              const looksLikePureClassAnswer = Boolean(
+                hasActiveFeeClassPrompt &&
+                  matchFeeChartRow(incomingText, true) &&
+                  incomingText.trim().split(/\s+/).length <= 3 &&
+                  !/\b(slip|receipt|rasid|dues|baki)\b/i.test(incomingText) &&
+                  !/(?:\+?91[\s-]?)?[6-9]\d{9}\b|\b\d{4}\b/.test(incomingText)
+              );
+              if (!looksLikePureClassAnswer) {
+                const altOutcome = await tryVerifyOrPromptAlternateParent({
+                  slotId,
+                  chatKey,
+                  senderPhone10,
+                  senderName,
+                  incomingText,
+                });
+                if (altOutcome.handled) {
+                  await sendAndTrack(altOutcome.reply);
+                  recordChatHistoryTurn(chatKey, incomingText, altOutcome.reply);
+                  recordChatLog({
+                    slotId,
+                    phone: senderPhone10,
+                    senderName,
+                    senderType: "VISITOR",
+                    queryType: "ALT_VERIFY",
+                    incomingText,
+                    replyPreview: altOutcome.reply,
+                  });
+                  continue;
+                }
+                if (altOutcome.justVerified && altOutcome.verifiedSession) {
+                  parentMatch = altOutcome.verifiedSession;
+                  isRegisteredParent = true;
+                  senderType = "PARENT";
+                  didJustVerify = true;
+                  effectiveIncomingText = altOutcome.forwardText || incomingText;
+                  const vKids = (parentMatch.students || []).map((s) => `${s.name} (${s.className})`).join(", ");
+                  verifiedBannerPrefix = `✅ *Verification Poora — 100% ${makeProgressBar(100)}*\n(${vKids})\n\n`;
+                }
+              }
             }
           }
 
-          // Rule 7c: Interactive Class-Wise Fee Estimator (when Option 1 asked "Kis Class ka fee chahiye?")
-          if (
+          // Rule 7c: Interactive Class-Wise Fee Estimator (ONLY when Menu Option 1 asked Class and user replied with a pure Class token)
+          const matchedPromptClassRow =
             hasActiveFeeClassPrompt &&
             !isRegisteredParent &&
-            !isGreetingOrMenuCommand(effectiveIncomingText)
-          ) {
-            const matchedClassRow = matchFeeChartRow(effectiveIncomingText, true);
-            if (matchedClassRow) {
-              awaitingFeeClassMap.delete(chatKey);
-              if (liveConfig.leadCaptureEnabled !== false) {
-                awaitingLeadCapture.set(chatKey, { at: Date.now() });
-              }
-              const classFeeReply = formatSingleClassAdmissionEstimate(matchedClassRow, getSchoolInfoVars());
-              await sendAndTrack(verifiedBannerPrefix + classFeeReply);
-              recordChatLog({
-                slotId,
-                phone: senderPhone10,
-                senderName: senderName || "Visitor",
-                senderType: "VISITOR",
-                queryType: "FEE_CLASS",
-                incomingText,
-                replyPreview: classFeeReply,
-              });
-              continue;
-            }
+            !isGreetingOrMenuCommand(effectiveIncomingText) &&
+            effectiveIncomingText.trim().split(/\s+/).length <= 3 &&
+            !/\b(slip|receipt|rasid|dues|baki|attendance|result|marks|homework)\b/i.test(effectiveIncomingText) &&
+            !/(?:\+?91[\s-]?)?[6-9]\d{9}\b|\b\d{4}\b/.test(effectiveIncomingText)
+              ? matchFeeChartRow(effectiveIncomingText, true)
+              : null;
+          if (matchedPromptClassRow) {
+            awaitingFeeClassMap.delete(chatKey);
+            const classFeeReply = formatSingleClassAdmissionEstimate(matchedPromptClassRow, getSchoolInfoVars());
+            await sendAndTrack(verifiedBannerPrefix + classFeeReply);
+            recordChatHistoryTurn(chatKey, incomingText, classFeeReply);
+            recordChatLog({
+              slotId,
+              phone: senderPhone10,
+              senderName: senderName || "Visitor",
+              senderType: "VISITOR",
+              queryType: "FEE_CLASS",
+              incomingText,
+              replyPreview: classFeeReply,
+            });
+            continue;
           }
 
           // Rule 8: Numeric Menu Selection (1-5) — skip if user just submitted a roll digit for verification
@@ -5849,7 +6825,9 @@ async function startWhatsAppSlot(slotId) {
               parentMatch,
             });
             if (menuReply) {
-              await sendAndTrack(verifiedBannerPrefix + menuReply);
+              const finalMenuReply = verifiedBannerPrefix + menuReply;
+              await sendAndTrack(finalMenuReply);
+              recordChatHistoryTurn(chatKey, incomingText, finalMenuReply);
               const isPauseChoice = (isRegisteredParent && effectiveChoiceNum === 5) || (!isRegisteredParent && effectiveChoiceNum === 4);
               recordChatLog({
                 slotId,
@@ -5865,52 +6843,95 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 9: Greeting / Menu Request ("0"/"Menu" anytime; Greetings once per 24h automatically)
+          // Rule 9: Greeting / Menu Request ("0"/"Menu" anytime; Greeting sends Menu once per 24h;
+          // also sends Menu first on initial generic non-school openers so user sees Menu options first)
           const menuAgeSince24hMs = Date.now() - (lastAutoMenuSentAt.get(chatKey) || 0);
           const canSendAutoMenuIn24h = menuAgeSince24hMs >= 24 * 60 * 60 * 1000;
+          const hasRecentBotConversationForMenu =
+            Date.now() - (lastBotReplyAt.get(chatKey) || 0) < 20 * 60 * 1000 ||
+            (chatHistoryMap.get(chatKey) || []).length > 0 ||
+            Boolean(hasRecentSentFollowup(chatKey, senderPhone10));
+          const looksLikeDirectSchoolOrStudent =
+            looksLikeSchoolMessage(effectiveIncomingText) ||
+            Boolean(verifiedBannerPrefix) ||
+            hasMatchedStudentNameInText(effectiveIncomingText) ||
+            /(?:\+?91[\s-]?)?[6-9]\d{9}\b/.test(effectiveIncomingText) ||
+            Boolean(matchFeeChartRow(effectiveIncomingText, false));
+
           if (isGreetingOrMenuCommand(effectiveIncomingText)) {
             awaitingFeeClassMap.delete(chatKey);
             awaitingLeadCapture.delete(chatKey);
-            if (liveConfig.autoMenuOnHi) {
-              if (isExplicitMenuCommand(effectiveIncomingText) || canSendAutoMenuIn24h) {
-                const nowMs = Date.now();
-                chatMenuActiveAt.set(chatKey, nowMs);
-                lastAutoMenuSentAt.set(chatKey, nowMs);
-                scheduleChatStatePersist();
-                const menuMsg = buildMainMenuText(isRegisteredParent, parentMatch);
-                await sendAndTrack(verifiedBannerPrefix + menuMsg);
-                recordChatLog({
-                  slotId,
-                  phone: senderPhone10,
-                  senderName: parentMatch?.parentName || senderName,
-                  senderType,
-                  queryType: "MENU",
-                  incomingText,
-                  replyPreview: "Sent Main Menu (24h Window)",
-                });
-                continue;
-              }
-              if (liveConfig.replyMode === "SMART_PERSONAL_SAFE") {
-                recordDebugEvent(slotId, "MENU_ALREADY_SENT_24H", { senderType });
-                continue;
-              }
-            }
-            if (isRegisteredParent && liveConfig.replyMode === "SMART_PERSONAL_SAFE") {
+            if (isExplicitMenuCommand(effectiveIncomingText) || (liveConfig.autoMenuOnHi && canSendAutoMenuIn24h)) {
+              const nowMs = Date.now();
+              chatMenuActiveAt.set(chatKey, nowMs);
+              lastAutoMenuSentAt.set(chatKey, nowMs);
+              scheduleChatStatePersist();
+              const menuMsg = buildMainMenuText(isRegisteredParent, parentMatch);
+              const finalMenuMsg = verifiedBannerPrefix + menuMsg;
+              await sendAndTrack(finalMenuMsg);
+              recordChatHistoryTurn(chatKey, incomingText, finalMenuMsg);
+              recordChatLog({
+                slotId,
+                phone: senderPhone10,
+                senderName: parentMatch?.parentName || senderName,
+                senderType,
+                queryType: "MENU",
+                incomingText,
+                replyPreview: "Sent Main Menu",
+              });
               continue;
             }
+          } else if (
+            !isWhitelistedStaff &&
+            !isRegisteredParent &&
+            liveConfig.autoMenuOnHi &&
+            canSendAutoMenuIn24h &&
+            !hasRecentBotConversationForMenu &&
+            !looksLikeDirectSchoolOrStudent
+          ) {
+            const nowMs = Date.now();
+            chatMenuActiveAt.set(chatKey, nowMs);
+            lastAutoMenuSentAt.set(chatKey, nowMs);
+            scheduleChatStatePersist();
+            const menuMsg = buildMainMenuText(isRegisteredParent, parentMatch);
+            await sendAndTrack(menuMsg);
+            recordChatHistoryTurn(chatKey, incomingText, menuMsg);
+            recordChatLog({
+              slotId,
+              phone: senderPhone10,
+              senderName: senderName || "Visitor",
+              senderType,
+              queryType: "MENU_24H",
+              incomingText,
+              replyPreview: "Sent Initial Main Menu",
+            });
+            continue;
           }
 
-          // Rule 9b: Direct Visitor Fee / Class-wise Admission Estimator (0 Gemini cost, asks Class if missing)
+          // Rule 9b: Direct Visitor New-Admission Fee Chart (NEVER hijacks Fee Slip, Student Lookup, or Phone messages!)
           if (!isRegisteredParent && !isWhitelistedStaff) {
             const vLower = String(effectiveIncomingText || "").toLowerCase();
-            const isPureFeeQuestion =
-              /(admission|admition|admiton|dakhila|namankan|fee|fees|feee|tuition|tution|monthly\s*fee|kitna\s*lag)/i.test(vLower) &&
-              !/(discount|discou|concession|sibling|chhoot|document|aadhar|aadhaar|birth|age|bus|van|route|hostel|scholarship|timing|time|syllabus|book|seat|kitne\s*bach|upi|gpay|phonepe|paytm|receipt)/i.test(vLower);
-            const matchedDirectClass = matchFeeChartRow(effectiveIncomingText, false);
+            const hasStudentDocOrPhoneHint =
+              /\b(slip|fee\s*slip|demand\s*slip|feeslip|rasid|receipt|dues|baki|paid|jama|roll\s*no|father|pita|attendance|homework|result|marks|timetable|teacher|mera\s*bach|meri\s*bach)\b/i.test(
+                vLower
+              ) || /(?:\+?91[\s-]?)?[6-9]\d{9}\b/.test(vLower);
+            const asksAllClassChart =
+              /(all\s*class|sabhi\s*class|poora\s*(?:fee\s*)?chart|full\s*chart|complete\s*(?:fee\s*)?chart)/i.test(vLower);
+            const matchedDirectClass = !hasStudentDocOrPhoneHint ? matchFeeChartRow(effectiveIncomingText, false) : null;
+            const isExplicitAdmissionFeeRequest =
+              !hasStudentDocOrPhoneHint &&
+              /(new\s*admission|naya\s*admission|admission\s*fee|admition\s*fee|dakhila|namankan)/i.test(vLower) &&
+              !/(discount|discou|concession|sibling|chhoot|document|aadhar|birth|age|bus|van|route|hostel|scholarship|timing|syllabus|book|seat|upi|gpay|phonepe|paytm)/i.test(
+                vLower
+              );
 
-            if (isPureFeeQuestion || (matchedDirectClass && vLower.split(/\s+/).length <= 5 && !/\b(result|exam|timetable|homework|attendance|seat|teacher)\b/i.test(vLower))) {
+            if (
+              asksAllClassChart ||
+              (matchedDirectClass && isExplicitAdmissionFeeRequest) ||
+              (geminiClients.length === 0 && isExplicitAdmissionFeeRequest)
+            ) {
               let visitorFeeReply = "";
-              if (/(all\s*class|sabhi\s*class|poora\s*(?:fee\s*)?chart|full\s*chart|complete\s*(?:fee\s*)?chart)/i.test(vLower)) {
+              if (asksAllClassChart) {
                 const info = getSchoolInfoVars();
                 visitorFeeReply =
                   `${getIstGreeting()}! 🙏 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n` +
@@ -5919,16 +6940,15 @@ async function startWhatsAppSlot(slotId) {
                   `• Office Contact: *${info.contact}*\n_Kisi 1 class ka poora hisab dekhne ke liye Class likhein, ya Menu ke liye *0* bhejein._`;
               } else if (matchedDirectClass) {
                 awaitingFeeClassMap.delete(chatKey);
-                if (liveConfig.leadCaptureEnabled !== false) {
-                  awaitingLeadCapture.set(chatKey, { at: Date.now() });
-                }
                 visitorFeeReply = formatSingleClassAdmissionEstimate(matchedDirectClass, getSchoolInfoVars());
               } else {
                 awaitingFeeClassMap.set(chatKey, { at: Date.now() });
                 visitorFeeReply = buildAskFeeClassPrompt(getSchoolInfoVars());
               }
 
-              await sendAndTrack(verifiedBannerPrefix + visitorFeeReply);
+              const finalFeeReply = verifiedBannerPrefix + visitorFeeReply;
+              await sendAndTrack(finalFeeReply);
+              recordChatHistoryTurn(chatKey, incomingText, finalFeeReply);
               recordChatLog({
                 slotId,
                 phone: senderPhone10,
@@ -5965,6 +6985,7 @@ async function startWhatsAppSlot(slotId) {
                 `Aapki fee jama karne ki tarikh *${promiseTrack.promiseDate}* note kar li gayi hai.\n` +
                 `_Online UPI ya School Office me samay par jama karne par receipt turant WhatsApp par mil jayegi._`;
               await sendAndTrack(confirmReply);
+              recordChatHistoryTurn(chatKey, incomingText, confirmReply);
               recordChatLog({
                 slotId,
                 phone: senderPhone10,
@@ -5981,6 +7002,7 @@ async function startWhatsAppSlot(slotId) {
                 `${verifiedBannerPrefix}Dhanyawad *${parentMatch?.parentName || senderName || "Parent"}* ji! 🙏\n` +
                 `Hamne aapka sandesh note kar liya hai. Agar koi exact tarikh fix ho (jaise *5 tarikh* ya *Monday*), to kripya bata dein — warna School Office jald confirm kar lega.`;
               await sendAndTrack(reviewReply);
+              recordChatHistoryTurn(chatKey, incomingText, reviewReply);
               recordChatLog({
                 slotId,
                 phone: senderPhone10,
@@ -5995,158 +7017,224 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 10: Smart 24-Hour Once-Per-Chat Auto Menu & Personal Protection Mode
-          // Any non-paused chat that hasn't received the Menu in the last 24h gets the Menu ONCE on their message
-          // (including after a 24h Option-4 pause expires!). Inside 24h, personal chats stay protected.
-          const isSchoolQuery = looksLikeSchoolMessage(effectiveIncomingText) || Boolean(verifiedBannerPrefix);
+          // Rule 9d: Layer-1 Zero-Call App Engine for Visitor School Lookups & Flexible Rural Fee Disambiguation
+          if (!isRegisteredParent && !isWhitelistedStaff) {
+            const qLower = String(effectiveIncomingText || "").toLowerCase().trim();
+            const hasStudentOrVerifyContext =
+              hasMatchedStudentNameInText(effectiveIncomingText) ||
+              /(?:\+?91[\s-]?)?[6-9]\d{9}\b/.test(qLower) ||
+              /\b(slip|demand\s*slip|feeslip|rasid|receipt|dues\s*slip|baki\s*slip|roll\s*no|father|pita|mera\s*bach|meri\s*bach|attendance|homework|result|marks|leave|chhutti\s*chahiye|bimar|bukhar|tabiyat|complaint|shikayat)\b/i.test(
+                qLower
+              );
+            const matchedClassFeeRow = matchFeeChartRow(effectiveIncomingText, false);
+            const isPureBareFeeInquiry =
+              !matchedClassFeeRow &&
+              qLower.split(/\s+/).length <= 5 &&
+              (
+                /^(fee|fees|feee|fe|fess|phis|paisa|paise|baki|bakaya|dues?|hisab)$/i.test(qLower) ||
+                /^(?:fee|fees|feee|fe|fess|phis|paisa|paise|baki|bakaya|dues?|hisab)(?:[\s?]*(?:detail|details|deteles|kitna|kitni|kya|batao|bataiye|bataye|chahiye|hai|h|jama|dena|lagta|lagega|lagegi))*[\s?]*$/i.test(
+                  qLower
+                ) ||
+                /^(?:kitna|kitni)\s*(?:fee|fees|fe|fess|phis|paisa|paise|baki|bakaya|dues?|jama|dena)(?:[\s?]*(?:hai|h|lagta|lagega|lagegi|batao|bataiye))*[\s?]*$/i.test(
+                  qLower
+                )
+              );
+
+            let zeroCallReply = "";
+            let zeroCallTag = "APP_ZERO";
+
+            if (isPureBareFeeInquiry && !hasStudentOrVerifyContext) {
+              awaitingFeeClassMap.set(chatKey, { at: Date.now() });
+              zeroCallReply = buildVisitorFeeDisambiguationReply(getSchoolInfoVars());
+              zeroCallTag = "FEE_DISAMBIGUATE";
+            } else if (
+              !hasStudentOrVerifyContext &&
+              matchedClassFeeRow &&
+              /\b(fee|fees|feee|fe|fess|phis|paisa|paise|kharch|charge|tuition|tution|monthly|admission|admition)\b/i.test(qLower) &&
+              !/(discount|discou|concession|sibling|chhoot|bus|van|route|hostel|scholarship|timing|syllabus|book|seat|upi|gpay)/i.test(
+                qLower
+              )
+            ) {
+              awaitingFeeClassMap.delete(chatKey);
+              zeroCallReply = formatSingleClassAdmissionEstimate(matchedClassFeeRow, getSchoolInfoVars());
+              zeroCallTag = "FEE_CLASS_ZERO";
+            } else if (!hasStudentOrVerifyContext && qLower.split(/\s+/).length <= 8) {
+              if (/(timetable|time\s*table|period|exam\s*date|exam\s*kab)/i.test(qLower)) {
+                zeroCallReply = formatTimetableReply(effectiveIncomingText);
+                zeroCallTag = "TIMETABLE_ZERO";
+              } else if (/(teacher|class\s*teacher|madam|faculty)/i.test(qLower)) {
+                zeroCallReply = formatTeachersReply(effectiveIncomingText);
+                zeroCallTag = "TEACHERS_ZERO";
+              } else if (/(address|pata|location|map|kahan\s*hai|office\s*number|contact\s*number)/i.test(qLower)) {
+                zeroCallReply = formatAddressContactReply();
+                zeroCallTag = "ADDRESS_ZERO";
+              } else if (/(bus|van|transport|gaadi|stop|route)/i.test(qLower) && !/(fee|admission|discount)/i.test(qLower)) {
+                zeroCallReply = formatBusRoutesQueryReply(effectiveIncomingText);
+                zeroCallTag = "BUS_ZERO";
+              } else if (/(notice|holiday|chhutti\s*hai|chutti\s*hai|kab\s*band|kab\s*khulega)/i.test(qLower)) {
+                zeroCallReply = formatHolidaysAndNoticesReply();
+                zeroCallTag = "NOTICE_ZERO";
+              }
+            }
+
+            if (zeroCallReply) {
+              const fullZeroReply = verifiedBannerPrefix + zeroCallReply;
+              await sendAndTrack(fullZeroReply);
+              recordChatHistoryTurn(chatKey, incomingText, fullZeroReply);
+              recordChatLog({
+                slotId,
+                phone: senderPhone10,
+                senderName: senderName || "Visitor",
+                senderType,
+                queryType: zeroCallTag,
+                incomingText,
+                replyPreview: fullZeroReply,
+              });
+              continue;
+            }
+          }
+
+          // Rule 10: Pure Casual Ack Filter (never silence real questions or force auto-menu over genuine messages!)
           const hasRecentBotConversation =
             Date.now() - (lastBotReplyAt.get(chatKey) || 0) < 20 * 60 * 1000 ||
             Boolean(hasRecentSentFollowup(chatKey, senderPhone10));
           const isPureCasualAck = /^(ok+|okay|kk|hmm+|acha|achha|thk|thik|theek|thanks|thank\s*you|dhanyawad|shukriya|bye|good\s*(night|bye)|gn|👍+|🙏+|👌+|❤️+)$/i.test(
             effectiveIncomingText.trim()
           );
-          if (
-            liveConfig.replyMode === "SMART_PERSONAL_SAFE" &&
-            !isSchoolQuery &&
-            !(hasRecentBotConversation && !isPureCasualAck)
-          ) {
-            if (liveConfig.autoMenuOnHi && canSendAutoMenuIn24h && !isWhitelistedStaff) {
-              const nowMs = Date.now();
-              chatMenuActiveAt.set(chatKey, nowMs);
-              lastAutoMenuSentAt.set(chatKey, nowMs);
-              scheduleChatStatePersist();
-              const menuMsg = buildMainMenuText(isRegisteredParent, parentMatch);
-              await sendAndTrack(verifiedBannerPrefix + menuMsg);
-              recordChatLog({
-                slotId,
-                phone: senderPhone10,
-                senderName: parentMatch?.parentName || senderName,
-                senderType,
-                queryType: "MENU_24H",
-                incomingText,
-                replyPreview: "Sent 24h Once-Per-Chat Menu",
-              });
-              continue;
-            }
-            recordDebugEvent(slotId, "IGNORED_PERSONAL_SAFE", { senderType });
+          if (liveConfig.replyMode === "SMART_PERSONAL_SAFE" && isPureCasualAck && hasRecentBotConversation && !didJustVerify) {
+            recordDebugEvent(slotId, "IGNORED_CASUAL_ACK", { senderType });
             continue;
           }
 
+          // Helper to send PDF Demand Slip or Paid Clear Receipt
+          const sendVerifiedParentPdfSlip = async (activeParent, activePhone10, captionPrefix = "") => {
+            if (!activeParent || !Array.isArray(activeParent.students) || activeParent.students.length === 0) return false;
+            const kidsList = activeParent.students;
+            const schoolVars = {
+              ...getSchoolInfoVars(),
+              upiId: syncedSchoolUpiInfo?.upiId || "",
+            };
+            const totalDue = kidsList.reduce(
+              (sum, k) => sum + Math.max(0, Number(k.pendingDueAmount || 0)),
+              0
+            );
+            const firstKid = kidsList[0];
+
+            if (totalDue > 0) {
+              const unpaidKids = kidsList.filter((k) => Number(k.pendingDueAmount || 0) > 0);
+              const slipItem = {
+                kind: unpaidKids.length > 1 ? "FAMILY_FEE_DEMAND_PDF" : "FEE_DEMAND_PDF",
+                phone10: activePhone10 || "",
+                parentName: activeParent.parentName || "Parent",
+                studentId: unpaidKids[0].id,
+                studentName: unpaidKids.map((k) => k.name).join(", "),
+                className: unpaidKids.map((k) => k.className).join(" / "),
+                rollNo: unpaidKids[0].rollNo || "",
+                month: unpaidKids[0].feeMonth || getIstDateStr(0).slice(0, 7),
+                monthLabel: unpaidKids[0].feeMonth || "Current Due",
+                balanceDue: totalDue,
+                monthlyAmount: unpaidKids.reduce((s, k) => s + Number(k.monthlyAmount || k.pendingDueAmount || 0), 0),
+                oldArrears: unpaidKids.reduce((s, k) => s + Number(k.oldArrears || 0), 0),
+                earlyDiscount: 0,
+                netPayableWithDiscount: totalDue,
+                upiId: syncedSchoolUpiInfo?.upiId || "",
+                children: unpaidKids.map((k) => ({
+                  studentId: k.id,
+                  studentName: k.name,
+                  className: k.className,
+                  rollNo: k.rollNo || "",
+                  monthlyAmount: Number(k.monthlyAmount || k.pendingDueAmount || 0),
+                  oldArrears: Number(k.oldArrears || 0),
+                  balanceDue: Number(k.pendingDueAmount || 0),
+                })),
+              };
+              const pdfBuf = await generateFeeDemandPdfBuffer(slipItem, schoolVars);
+              const caption = `${captionPrefix}${buildOutboxWhatsAppCaption(slipItem, schoolVars)}`;
+              const target = replyJid || chatJid;
+              const sentPdf = await sock.sendMessage(target, {
+                document: pdfBuf,
+                mimetype: "application/pdf",
+                fileName: `${unpaidKids.length > 1 ? "Family_Fee_Slip" : "Fee_Demand_Slip"}_${activePhone10 || "Student"}.pdf`,
+                caption,
+              });
+              if (sentPdf?.key?.id) {
+                botSentMessageIds.add(sentPdf.key.id);
+                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
+              }
+              recordChatHistoryTurn(chatKey, incomingText, caption);
+              recordChatLog({
+                slotId,
+                phone: activePhone10,
+                senderName: activeParent?.parentName || senderName,
+                senderType,
+                queryType: "ON_DEMAND_PDF",
+                incomingText,
+                replyPreview: `Sent ${slipItem.kind} PDF (₹${totalDue})`,
+              });
+              return true;
+            } else if (firstKid) {
+              const recItem = {
+                kind: "FEE_RECEIPT_PDF",
+                phone10: activePhone10 || "",
+                parentName: activeParent.parentName || "Parent",
+                studentId: firstKid.id,
+                studentName: kidsList.map((k) => k.name).join(", "),
+                className: kidsList.map((k) => k.className).join(" / "),
+                rollNo: firstKid.rollNo || "",
+                month: getIstDateStr(0).slice(0, 7),
+                monthLabel: firstKid.latestReceiptInfo || "All Clear",
+                amount: 0,
+                balanceDue: 0,
+                receiptNo: firstKid.latestReceiptInfo || "CLEAR",
+                paymentMode: "Verified Clear",
+              };
+              const pdfBuf = await generateFeeReceiptPdfBuffer(recItem, schoolVars);
+              const target = replyJid || chatJid;
+              const clearCaption =
+                `${captionPrefix}✅ *${schoolVars.schoolName} — Fee Clear Summary*\n` +
+                kidsList.map((k) => `• *${k.name}* (${k.className}): *${k.feeStatus || "Paid / Clear ✓"}*`).join("\n") +
+                `\n\n📄 Official Fee Status PDF upar attach hai.`;
+              const sentPdf = await sock.sendMessage(target, {
+                document: pdfBuf,
+                mimetype: "application/pdf",
+                fileName: `Fee_Clear_Receipt_${activePhone10 || "Student"}.pdf`,
+                caption: clearCaption,
+              });
+              if (sentPdf?.key?.id) {
+                botSentMessageIds.add(sentPdf.key.id);
+                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
+              }
+              recordChatHistoryTurn(chatKey, incomingText, clearCaption);
+              recordChatLog({
+                slotId,
+                phone: activePhone10,
+                senderName: activeParent?.parentName || senderName,
+                senderType,
+                queryType: "ON_DEMAND_PDF",
+                incomingText,
+                replyPreview: "Sent Fee Clear Receipt PDF",
+              });
+              return true;
+            }
+            return false;
+          };
+
           // Rule 10b: Zero-Gemini On-Demand PDF Slip / Receipt Reply + Instant Local Student Data Reply
           if (isRegisteredParent && parentMatch) {
-            const reqLower = String(effectiveIncomingText || "").toLowerCase().trim();
+            const pdfSearchSource = didJustVerify
+              ? [getRecentUserContextText(chatKey, 3, 15 * 60 * 1000), effectiveIncomingText].filter(Boolean).join("\n")
+              : String(effectiveIncomingText || "");
+            const reqLower = String(pdfSearchSource || "").toLowerCase().trim();
             const asksForPdf =
-              /^(pdf|slip|fee\s*slip|demand\s*slip|receipt\s*pdf)$/i.test(reqLower) ||
+              /^(pdf|slip|fee\s*slip|demand\s*slip|feeslip|receipt\s*pdf)$/i.test(String(effectiveIncomingText || "").toLowerCase().trim()) ||
+              /\b(fee\s*slip|feeslip|demand\s*slip|fee\s*card)\b/i.test(reqLower) ||
               ((/\b(pdf|slip|rasid|receipt)\b/i.test(reqLower)) &&
                 (/\b(bhej|bhejo|send|chahiye|de\s*do|download|nikal|banake)\b/i.test(reqLower)));
 
-            if (asksForPdf && Array.isArray(parentMatch.students) && parentMatch.students.length > 0) {
+            if (asksForPdf) {
               try {
-                const kidsList = parentMatch.students;
-                const schoolVars = {
-                  ...getSchoolInfoVars(),
-                  upiId: syncedSchoolUpiInfo?.upiId || "",
-                };
-                const totalDue = kidsList.reduce(
-                  (sum, k) => sum + Math.max(0, Number(k.pendingDueAmount || 0)),
-                  0
-                );
-                const firstKid = kidsList[0];
-
-                if (totalDue > 0) {
-                  const unpaidKids = kidsList.filter((k) => Number(k.pendingDueAmount || 0) > 0);
-                  const slipItem = {
-                    kind: unpaidKids.length > 1 ? "FAMILY_FEE_DEMAND_PDF" : "FEE_DEMAND_PDF",
-                    phone10: senderPhone10 || "",
-                    parentName: parentMatch.parentName || "Parent",
-                    studentId: unpaidKids[0].id,
-                    studentName: unpaidKids.map((k) => k.name).join(", "),
-                    className: unpaidKids.map((k) => k.className).join(" / "),
-                    rollNo: unpaidKids[0].rollNo || "",
-                    month: unpaidKids[0].feeMonth || getIstDateStr(0).slice(0, 7),
-                    monthLabel: unpaidKids[0].feeMonth || "Current Due",
-                    balanceDue: totalDue,
-                    monthlyAmount: unpaidKids.reduce((s, k) => s + Number(k.monthlyAmount || k.pendingDueAmount || 0), 0),
-                    oldArrears: unpaidKids.reduce((s, k) => s + Number(k.oldArrears || 0), 0),
-                    earlyDiscount: 0,
-                    netPayableWithDiscount: totalDue,
-                    upiId: syncedSchoolUpiInfo?.upiId || "",
-                    children: unpaidKids.map((k) => ({
-                      studentId: k.id,
-                      studentName: k.name,
-                      className: k.className,
-                      rollNo: k.rollNo || "",
-                      monthlyAmount: Number(k.monthlyAmount || k.pendingDueAmount || 0),
-                      oldArrears: Number(k.oldArrears || 0),
-                      balanceDue: Number(k.pendingDueAmount || 0),
-                    })),
-                  };
-                  const pdfBuf = await generateFeeDemandPdfBuffer(slipItem, schoolVars);
-                  const caption = `${verifiedBannerPrefix}${buildOutboxWhatsAppCaption(slipItem, schoolVars)}`;
-                  const target = replyJid || chatJid;
-                  const sentPdf = await sock.sendMessage(target, {
-                    document: pdfBuf,
-                    mimetype: "application/pdf",
-                    fileName: `${unpaidKids.length > 1 ? "Family_Fee_Slip" : "Fee_Demand_Slip"}_${senderPhone10 || "Student"}.pdf`,
-                    caption,
-                  });
-                  if (sentPdf?.key?.id) {
-                    botSentMessageIds.add(sentPdf.key.id);
-                    setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
-                  }
-                  recordChatLog({
-                    slotId,
-                    phone: senderPhone10,
-                    senderName: parentMatch?.parentName || senderName,
-                    senderType,
-                    queryType: "ON_DEMAND_PDF",
-                    incomingText,
-                    replyPreview: `Sent ${slipItem.kind} PDF (₹${totalDue})`,
-                  });
-                  continue;
-                } else if (firstKid) {
-                  // Fees are clear — generate Official Paid Summary Receipt PDF (0 AI cost)
-                  const recItem = {
-                    kind: "FEE_RECEIPT_PDF",
-                    phone10: senderPhone10 || "",
-                    parentName: parentMatch.parentName || "Parent",
-                    studentId: firstKid.id,
-                    studentName: kidsList.map((k) => k.name).join(", "),
-                    className: kidsList.map((k) => k.className).join(" / "),
-                    rollNo: firstKid.rollNo || "",
-                    month: getIstDateStr(0).slice(0, 7),
-                    monthLabel: firstKid.latestReceiptInfo || "All Clear",
-                    amount: 0,
-                    balanceDue: 0,
-                    receiptNo: firstKid.latestReceiptInfo || "CLEAR",
-                    paymentMode: "Verified Clear",
-                  };
-                  const pdfBuf = await generateFeeReceiptPdfBuffer(recItem, schoolVars);
-                  const target = replyJid || chatJid;
-                  const sentPdf = await sock.sendMessage(target, {
-                    document: pdfBuf,
-                    mimetype: "application/pdf",
-                    fileName: `Fee_Clear_Receipt_${senderPhone10 || "Student"}.pdf`,
-                    caption:
-                      `${verifiedBannerPrefix}✅ *${schoolVars.schoolName} — Fee Clear Summary*\n` +
-                      kidsList.map((k) => `• *${k.name}* (${k.className}): *${k.feeStatus || "Paid / Clear ✓"}*`).join("\n") +
-                      `\n\n📄 Official Fee Status PDF upar attach hai.`,
-                  });
-                  if (sentPdf?.key?.id) {
-                    botSentMessageIds.add(sentPdf.key.id);
-                    setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
-                  }
-                  recordChatLog({
-                    slotId,
-                    phone: senderPhone10,
-                    senderName: parentMatch?.parentName || senderName,
-                    senderType,
-                    queryType: "ON_DEMAND_PDF",
-                    incomingText,
-                    replyPreview: "Sent Fee Clear Receipt PDF",
-                  });
-                  continue;
-                }
+                const sentOk = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, verifiedBannerPrefix);
+                if (sentOk) continue;
               } catch (pdfErr) {
                 console.warn("[Bot] On-demand PDF error:", pdfErr?.message || pdfErr);
               }
@@ -6161,6 +7249,7 @@ async function startWhatsAppSlot(slotId) {
             if (instantDataReply) {
               const fullInstantReply = verifiedBannerPrefix + instantDataReply;
               await sendAndTrack(fullInstantReply);
+              recordChatHistoryTurn(chatKey, incomingText, fullInstantReply);
               recordChatLog({
                 slotId,
                 phone: senderPhone10,
@@ -6174,7 +7263,7 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 11: Gemini AI Full Natural Answer with Live App Context + 2-Way Actions
+          // Rule 11: Layer-2 1-Call Hybrid Gemini AI + Layer-3 Quota-Exhausted Auto-Fallback Shield
           const aiOutcome = await generateSmartSchoolReply({
             slotId,
             chatKey,
@@ -6183,10 +7272,85 @@ async function startWhatsAppSlot(slotId) {
             senderType,
             incomingText: effectiveIncomingText,
           });
+
+          // Layer-3: If Gemini failed/quota exhausted, activate offline multi-turn verification wizard before fallback
+          if (aiOutcome?.geminiFailed && !isWhitelistedStaff && !isRegisteredParent) {
+            const offlineAlt = await tryVerifyOrPromptAlternateParent({
+              slotId,
+              chatKey,
+              senderPhone10,
+              senderName,
+              incomingText,
+            });
+            if (offlineAlt.handled) {
+              await sendAndTrack(offlineAlt.reply);
+              recordChatHistoryTurn(chatKey, incomingText, offlineAlt.reply);
+              recordChatLog({
+                slotId,
+                phone: senderPhone10,
+                senderName,
+                senderType: "VISITOR",
+                queryType: "ALT_VERIFY_OFFLINE",
+                incomingText,
+                replyPreview: offlineAlt.reply,
+              });
+              continue;
+            }
+            if (offlineAlt.justVerified && offlineAlt.verifiedSession) {
+              const offParent = offlineAlt.verifiedSession;
+              const offKids = (offParent.students || []).map((s) => `${s.name} (${s.className})`).join(", ");
+              const offBanner = `✅ *Verification Poora — 100% ${makeProgressBar(100)}*\n(${offKids})\n\n`;
+              const offCombinedReq = `${getRecentUserContextText(chatKey, 3, 15 * 60 * 1000)}\n${offlineAlt.forwardText || incomingText}`.toLowerCase();
+              const offWantsPdf =
+                /\b(fee\s*slip|feeslip|demand\s*slip|fee\s*card)\b/i.test(offCombinedReq) ||
+                (/\b(pdf|slip|rasid|receipt)\b/i.test(offCombinedReq) && /\b(bhej|bhejo|send|chahiye|de\s*do|download|nikal|banake)\b/i.test(offCombinedReq));
+              if (offWantsPdf) {
+                try {
+                  const sentOffPdf = await sendVerifiedParentPdfSlip(offParent, senderPhone10, offBanner);
+                  if (sentOffPdf) continue;
+                } catch {}
+              }
+              const offCard =
+                tryBuildInstantParentDataReply({
+                  chatKey,
+                  parentMatch: offParent,
+                  queryText: offlineAlt.forwardText || incomingText,
+                  didJustVerify: true,
+                }) || handleMenuOptionReply({ chatKey, choice: 1, isRegisteredParent: true, parentMatch: offParent });
+              if (offCard) {
+                const fullOff = offBanner + offCard;
+                await sendAndTrack(fullOff);
+                recordChatHistoryTurn(chatKey, incomingText, fullOff);
+                recordChatLog({
+                  slotId,
+                  phone: senderPhone10,
+                  senderName: offParent.parentName || senderName,
+                  senderType: "PARENT",
+                  queryType: "INSTANT_DATA_OFFLINE",
+                  incomingText,
+                  replyPreview: fullOff,
+                });
+                continue;
+              }
+            }
+          }
+
+          if (aiOutcome?.requestPdfSlip && isRegisteredParent && parentMatch) {
+            try {
+              const sentPdfFromAi = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, verifiedBannerPrefix);
+              if (sentPdfFromAi) continue;
+            } catch (pdfErr) {
+              console.warn("[Bot] Hybrid PDF error:", pdfErr?.message || pdfErr);
+            }
+          }
+
           const aiReply = typeof aiOutcome === "string" ? aiOutcome : aiOutcome?.reply;
           if (aiReply) {
             const fullAiReply = verifiedBannerPrefix + aiReply;
             await sendAndTrack(fullAiReply);
+            if (aiOutcome?.geminiFailed) {
+              recordChatHistoryTurn(chatKey, incomingText, fullAiReply);
+            }
             recordChatLog({
               slotId,
               phone: senderPhone10,
