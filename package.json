@@ -1,7 +1,7 @@
 {
   "name": "lmps-whatsapp-bot",
-  "version": "3.0.1",
-  "description": "Up to 5-Number Baileys v7 + Multi-Key Gemini 3.5 Flash Smart WhatsApp AI Assistant (24h Safe Follow-Up, NSTA AI Signature, Vision OCR, Safe 3-Step Verify) for SCHOOL+",
+  "version": "3.2.0",
+  "description": "Up to 5-Number Baileys v7 + Multi-Key Gemini 3.5 Flash Smart NSTA AI WhatsApp Assistant + Safe PDF Drip Outbox (Fee Demand Slips, Official Receipts, Non-NSTA Attendance & Multi-Child Family Mode) for SCHOOL+",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
@@ -14,6 +14,7 @@
     "@supabase/supabase-js": "^2.49.1",
     "baileys": "^7.0.0",
     "express": "^4.21.2",
+    "pdfkit": "^0.15.0",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4"
   }
