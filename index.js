@@ -467,6 +467,7 @@ let liveConfig = {
   schoolFaqKnowledge: "",
   escalationAlertPhone: "",
   schoolLocationUrl: "",
+  replyLanguageMode: "BILINGUAL_INLINE",
   sirLiveStatus: { mode: "AUTO", customText: "", untilMs: 0 },
   portalUrl: "https://lmps27.vercel.app",
   schoolName: "Life Maker Public School",
@@ -4402,8 +4403,8 @@ async function handleStaffConfirmationReply({ slotId, senderPhone10, senderName,
   // 1. Immediately inform the waiting parent/visitor
   if (sendSock && ticket.visitorChatJid) {
     const parentMsg = isApprove
-      ? `✅ *Confirmation Update (${info.schoolName}):*\n\nNamaste *${ticket.visitorName || "Parent"}* ji! 🙏\nAapka request (*${ticket.title}*) *${resolverLabel}* dwara *Confirm / Approve* kar diya gaya hai.\n\nKisi aur madad ke liye yahin message karein ya call karein: 📞 *${info.contact}*`
-      : `ℹ️ *School Office Update (${info.schoolName}):*\n\nNamaste *${ticket.visitorName || "Parent"}* ji,\nAapka request (*${ticket.title}*) abhi office verification ke liye roka gaya hai. Kripya adhik jankari ke liye school office *${info.contact}* par sampark karein.`;
+      ? `✅ *Confirmation Update (${info.schoolName}):*\n\n${getIstGreeting()} *${ticket.visitorName || "Parent"}* ji! 🙏\nAapka request (*${ticket.title}*) *${resolverLabel}* dwara *Confirm / Approve* kar diya gaya hai.\n\nKisi aur madad ke liye yahin message karein ya call karein: 📞 *${info.contact}*`
+      : `ℹ️ *School Office Update (${info.schoolName}):*\n\n${getIstGreeting()} *${ticket.visitorName || "Parent"}* ji,\nAapka request (*${ticket.title}*) abhi office verification ke liye roka gaya hai. Kripya adhik jankari ke liye school office *${info.contact}* par sampark karein.`;
     try {
       const sentParent = await sendSock.sendMessage(ticket.visitorChatJid, { text: appendAiSignature(parentMsg) });
       if (sentParent?.key?.id) {
@@ -4881,10 +4882,27 @@ function scheduleChatStatePersist() {
 function buildMainMenuText(isRegisteredParent, parentMatch) {
   const info = getSchoolInfoVars();
   const greet = getIstGreeting();
+  const isBilingual =
+    liveConfig.replyLanguageMode === "BILINGUAL_INLINE" ||
+    liveConfig.replyLanguageMode === "BILINGUAL_PAIRED";
+
   if (isRegisteredParent && parentMatch) {
     const kidsLine = (parentMatch.students || [])
       .map((s) => `${s.name} (${s.className})`)
       .join(", ");
+    if (isBilingual) {
+      return (
+        `${greet} *${parentMatch.parentName || "Guardian"}* जी! 🙏\n` +
+        `*${info.schoolName}* में आपका स्वागत (Welcome) है।\n` +
+        (kidsLine ? `👶 छात्र (Student): *${kidsLine}*\n\n` : "\n") +
+        `नीचे दिए 5 विकल्पों में से एक चुनें (Select 1 option), या अपना सवाल / वॉइस नोट भेजें:\n\n` +
+        `1️⃣ *उपस्थिति, होमवर्क व परीक्षा अंक (Attendance, Homework & Marks)*\n` +
+        `2️⃣ *फीस विवरण, बकाया, UPI व रसीद (Fee Details, Dues, UPI & Receipts)*\n` +
+        `3️⃣ *स्कूल नोटिस बोर्ड व छुट्टी अपडेट (Notices & Holidays)*\n` +
+        `4️⃣ *परीक्षा परिणाम, टाइमटेबल व बस जानकारी (Result, Timetable & Bus)*\n` +
+        `5️⃣ *प्रशासन / सर से सीधी बात (Connect with Sir)* _(AI 24h pause)_`
+      );
+    }
     return (
       `${greet} *${parentMatch.parentName || "Guardian"}* ji! 🙏\n` +
       `*${info.schoolName}* me aapka welcome (swagat) hai.\n` +
@@ -4895,6 +4913,18 @@ function buildMainMenuText(isRegisteredParent, parentMatch) {
       `3️⃣ *School Notice Board & Chhutti Update*\n` +
       `4️⃣ *Exam Result, Timetable & Bus / Van Info*\n` +
       `5️⃣ *Connect with Administration / Sir* _(प्रशासन / सर से सीधी बात — NSTA AI sirf is chat me 24 ghante pause hoga)_`
+    );
+  }
+
+  if (isBilingual) {
+    return (
+      `${greet}! 🙏 *${info.schoolName}* (${info.address}) में आपका स्वागत (Welcome) है।\n\n` +
+      `नीचे दिए 4 विकल्पों में से एक चुनें (Select 1 option), या अपना सवाल लिखें:\n\n` +
+      `1️⃣ *नया एडमिशन व क्लास-वाइज़ फीस हिसाब (Admission & Fee Chart)*\n` +
+      `2️⃣ *स्कूल समय, बस रूट व नोटिस बोर्ड (Timing, Bus Routes & Notices)*\n` +
+      `3️⃣ *स्कूल पता, मैप लोकेशन व ऑफिस नंबर (Address, Map & Contact)*\n` +
+      `4️⃣ *प्रशासन / सर से सीधी बात (Connect with Sir)* _(AI 24h pause)_\n\n` +
+      `_यदि आप स्कूल के अभिभावक हैं (Existing Parent), तो बच्चे का *नाम + क्लास* के साथ *रजिस्टर्ड मोबाइल नंबर* या *पिता का नाम* भेजें।_`
     );
   }
 
@@ -5488,6 +5518,13 @@ async function refreshSchoolConfigFromSupabase() {
           typeof d.schoolLocationUrl === "string"
             ? d.schoolLocationUrl.trim()
             : liveConfig.schoolLocationUrl,
+        replyLanguageMode:
+          d.replyLanguageMode === "AUTO" ||
+          d.replyLanguageMode === "BILINGUAL_PAIRED" ||
+          d.replyLanguageMode === "HINDI_ONLY" ||
+          d.replyLanguageMode === "ENGLISH_ONLY"
+            ? d.replyLanguageMode
+            : "BILINGUAL_INLINE",
         sirLiveStatus: incomingStatus
           ? {
               mode: String(incomingStatus.mode || "AUTO").toUpperCase(),
@@ -6630,6 +6667,41 @@ async function parseAndExecuteActionTag({
   return { cleanReply, actionExecuted: false, queryTag: null };
 }
 
+function buildLanguageFormatInstruction() {
+  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_INLINE").toUpperCase();
+  const greetWord = getIstGreeting();
+  const englishGreetingRule = `- GREETING RULE: Agar greeting karni ho to hamesha English me "${greetWord}" (Good Morning / Good Afternoon / Good Evening) hi likho — kabhi bhi "Namaste", "नमस्ते", "शुभ प्रभात" ya "प्रणाम" mat likho.`;
+  if (mode === "BILINGUAL_INLINE") {
+    return `\n[OUTPUT FORMAT RULE — OPTION 2 COMPACT BILINGUAL (HINDI + ENGLISH INLINE)]:
+- Har jawab ko chhote, saaf bullet points (•) ya numbered lines me likho — lamba paragraph mat likho.
+${englishGreetingRule}
+- Har line shuddh aur aasan Hindi (Devanagari) me likho, aur uske andar ya aakhir me bracket (...) me uska chhota/mukhya English meaning ya term zaroor likho.
+- Example format:
+  ${greetWord}! 🙏
+  • आज राहुल स्कूल में उपस्थित (Present) है।
+  • बकाया फीस (Pending Fee): ₹500 (10 तारीख तक जमा करने पर 5% छूट / 5% Early Bird Discount).
+  • स्कूल सुबह 7:30 बजे खुलेगा (School opens at 7:30 AM).
+- Agar [[ACTION_JSON:...]] tag lagana ho, to wo bilkul aakhir me bina kisi Hindi/English badlav ke as-it-is JSON me likho. Agar __IGNORE_PERSONAL__ bolna ho to sirf __IGNORE_PERSONAL__ likho.\n`;
+  }
+  if (mode === "BILINGUAL_PAIRED") {
+    return `\n[OUTPUT FORMAT RULE — OPTION 1 PAIRED BILINGUAL (HINDI + ENGLISH LINE-BY-LINE)]:
+- Har jawab ko chhote points (1️⃣, 2️⃣, •) me likho.
+${englishGreetingRule}
+- Pehle 1 line aasan Hindi (Devanagari) me likho, aur bilkul uske niche wali line me italic (_..._) me uski English line likho.
+- Example:
+  1️⃣ आज राहुल स्कूल में उपस्थित है।
+  _Rahul is present in school today._
+- Agar [[ACTION_JSON:...]] tag lagana ho, to bilkul aakhir me as-it-is JSON likho.\n`;
+  }
+  if (mode === "HINDI_ONLY") {
+    return `\n[OUTPUT FORMAT RULE — HINDI ONLY]: Poora jawab aasan aur vinamra Devanagari Hindi me chhote points me dein (sirf [[ACTION_JSON:...]] tag English JSON me rahega). ${englishGreetingRule}\n`;
+  }
+  if (mode === "ENGLISH_ONLY") {
+    return `\n[OUTPUT FORMAT RULE — ENGLISH ONLY]: Reply in clear, polite, concise English bullet points (keep [[ACTION_JSON:...]] tag unchanged). ${englishGreetingRule}\n`;
+  }
+  return `\n${englishGreetingRule}\n`;
+}
+
 async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, senderName, senderType, incomingText }) {
   const fallbackReply = buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKey);
 
@@ -6674,7 +6746,8 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
       ? `\n[2-WAY ACTION TAGGING RULE]: Agar user (1) chhutti / leave maang raha hai, ya (2) Gate Pass / Early Pickup maang raha hai, ya (3) koi shikayat/complaint kar raha hai, ya (4) naye admission enquiry ke liye apna/bachche ka naam, class, gaon ya phone number de raha hai, ya (5) document/number correction ya Admin/Principal Sir ka koi khaas personal faisla zaroori hai (NOTE: Normal Fee Slip ya Student Detail ke liye SIR_ALERT KABHI mat bhejna!), to apne normal WhatsApp jawab ke bilkul aakhir me ek line chhodkar sirf ek JSON tag likho:\n[[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT"|"NEW_LEAD","studentName":"child ka naam ya 'ALL'","className":"optional class","village":"optional gaon","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"short reason","summary":"1 line Hindi/Hinglish summary for Sir"}]]\n(Samanya sawalon par ye tag MAT lagana.)${hybridDataRule}${personalRule}`
       : `${hybridDataRule}${personalRule}`;
 
-  const finalPrompt = `${dynamicContext}${actionInstruction}${
+  const langFormatRule = buildLanguageFormatInstruction();
+  const finalPrompt = `${dynamicContext}${langFormatRule}${actionInstruction}${
     formattedHistory ? `\nPichhli Baatcheet (Recent Chat History):\n${formattedHistory}\n` : ""
   }\nNaya WhatsApp Message: "${incomingText}"`;
 
@@ -6685,7 +6758,7 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
       contents,
       systemInstruction: liveConfig.systemPrompt,
       temperature: 0.4,
-      maxOutputTokens: 1500,
+      maxOutputTokens: 1800,
       tools,
     });
 
@@ -6729,7 +6802,7 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
         contents,
         systemInstruction: liveConfig.systemPrompt,
         temperature: 0.4,
-        maxOutputTokens: 1500,
+        maxOutputTokens: 1800,
         tools,
       });
     }
@@ -6789,7 +6862,7 @@ async function generateImageVisionReply({
   const cleanMime = String(mimeType || "image/jpeg").split(";")[0].trim() || "image/jpeg";
   const isPersonalSafe = liveConfig.replyMode === "SMART_PERSONAL_SAFE";
 
-  const instructionPrompt = `${dynamicContext}
+  const instructionPrompt = `${dynamicContext}${buildLanguageFormatInstruction()}
 User ne WhatsApp par ek PHOTO / SCREENSHOT bheja hai.${caption ? ` Caption: "${caption}"` : ""}
 Dhyaan se image dekho aur bilkul isi format me jawab do:
 INTENT: <PAYMENT_PROOF | QUESTION | PERSONAL_IGNORE>
@@ -7163,7 +7236,7 @@ async function generateVoiceNoteReply({ slotId, chatKey, senderPhone10, senderNa
       ? ` Agar voice note me chhutti/leave, gate pass ya complaint hai to REPLY ke bilkul aakhir me [[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT","studentName":"...","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"...","summary":"..."}]] lagao.`
       : "";
 
-  const instructionPrompt = `${dynamicContext}
+  const instructionPrompt = `${dynamicContext}${buildLanguageFormatInstruction()}
 User ne WhatsApp par ek Voice Note (Hindi, Bhojpuri, Hinglish ya English) bheja hai. Audio ko dhyaan se suno aur niche bilkul isi format me jawab do:
 SUMMARY: <User ne voice note me kya kaha uska 1 line Hindi/Hinglish saar>
 REPLY: <${
@@ -7311,22 +7384,34 @@ async function sendMissedCallWarmReply({
   const statusLine = sirStatusNote ? `\n_(${sirStatusNote})_` : "";
 
   let warmText = "";
+  const isBilingualWarm =
+    liveConfig.replyLanguageMode === "BILINGUAL_INLINE" ||
+    liveConfig.replyLanguageMode === "BILINGUAL_PAIRED";
+
   if (isRegisteredParent && parentMatch) {
     const kidsLabel = (parentMatch.students || [])
       .slice(0, 3)
       .map((s) => `${s.name} (${s.className})`)
       .join(", ");
     const pName = parentMatch.parentName || callerName || "Parent";
-    warmText =
-      `${greet} *${pName}* ji! 🙏 (*${info.schoolName}*)\n` +
-      `Aapne abhi call kiya tha — lagta hai *Sir abhi mobile ke paas nahi hain* ya vyast hain.${statusLine}\n\n` +
-      `Aap apna zaroori sandesh yahin chhod sakte hain main Sir tak pahuncha dunga, ya agar aapko *${kidsLabel || "apne bachche"}* ki *Fee Detail / Slip, Attendance, Homework* ya school se judi koi jankari chahiye toh *main hoon na — batayein kya madad karu?* 😊`;
+    warmText = isBilingualWarm
+      ? `${greet} *${pName}* जी! 🙏 (*${info.schoolName}*)\n` +
+        `• आपने अभी कॉल किया था — सर अभी क्लास ले रहे हैं या व्यस्त हैं (Sir is currently taking a class or busy)।${statusLine}\n` +
+        `• अपना ज़रूरी संदेश यहीं लिखें (Leave your message here), मैं सर तक पहुँचा दूँगा।\n` +
+        `• *${kidsLabel || "बच्चे"}* की *फीस/रसीद (Fee/Receipt), उपस्थिति (Attendance) या होमवर्क (Homework)* पूछने के लिए यहीं लिखें — मैं तुरंत मदद करूँगा! 😊`
+      : `${greet} *${pName}* ji! 🙏 (*${info.schoolName}*)\n` +
+        `Aapne abhi call kiya tha — lagta hai *Sir abhi class le rahe hain ya vyast hain*.${statusLine}\n\n` +
+        `Aap apna zaroori sandesh yahin chhod sakte hain main Sir tak pahuncha dunga, ya agar aapko *${kidsLabel || "apne bachche"}* ki *Fee Detail / Slip, Attendance, Homework* ya school se judi koi jankari chahiye toh *main hoon na — batayein kya madad karu?* 😊`;
   } else {
-    warmText =
-      `${greet}! 🙏 *${info.schoolName}* me sampark karne ke liye dhanyawad.\n` +
-      `Aapne abhi call kiya tha — lagta hai *Sir abhi mobile ke paas nahi hain* ya kisi kaam me vyast hain.${statusLine}\n\n` +
-      `Aap apna zaroori sandesh yahin chhod sakte hain main Sir tak pahuncha dunga, ya agar aapko *School, Admission, Fees, Bus Route* ya apne bachche se judi koi bhi jankari chahiye toh *main hoon na — aap batayein kya madad karu?* 😊\n` +
-      `_(Options dekhne ke liye *0* bhejein)_`;
+    warmText = isBilingualWarm
+      ? `${greet}! 🙏 *${info.schoolName}* में संपर्क करने के लिए धन्यवाद (Thank you for contacting)।\n` +
+        `• आपने अभी कॉल किया था — सर अभी क्लास ले रहे हैं या व्यस्त हैं (Sir is currently taking a class or busy)।${statusLine}\n` +
+        `• अपना संदेश यहीं लिखें (Leave your message here), या *एडमिशन (Admission), फीस (Fees), बस रूट (Bus Route)* की जानकारी के लिए सवाल पूछें। 😊\n` +
+        `_(विकल्प देखने के लिए / For Menu: *0* भेजें)_`
+      : `${greet}! 🙏 *${info.schoolName}* me sampark karne ke liye dhanyawad.\n` +
+        `Aapne abhi call kiya tha — lagta hai *Sir abhi class le rahe hain ya vyast hain*.${statusLine}\n\n` +
+        `Aap apna zaroori sandesh yahin chhod sakte hain main Sir tak pahuncha dunga, ya agar aapko *School, Admission, Fees, Bus Route* ya apne bachche se judi koi bhi jankari chahiye toh *main hoon na — aap batayein kya madad karu?* 😊\n` +
+        `_(Options dekhne ke liye *0* bhejein)_`;
   }
 
   try {
