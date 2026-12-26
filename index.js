@@ -578,8 +578,11 @@ const nonTextCooldownMap = new Map(); // chatKey -> epochMs
 const sirAlertCooldownMap = new Map(); // `${phone10}:${title}` -> epochMs
 const pendingStaffConfirmations = new Map(); // ticketId -> { id, slotId, visitorChatJid, visitorChatKey, visitorPhone10, visitorName, title, summary, recipients, status, resolvedBy, createdAt }
 let nextStaffConfirmTicketSeq = 11;
-const missedCallCooldownMap = new Map(); // phone10 -> epochMs
+const missedCallCooldownMap = new Map(); // `${source}:${phone10OrLidKey}` -> epochMs
 const processedCallIds = new Set(); // Baileys call.id dedup
+const acceptedCallIds = new Set(); // Track answered WhatsApp calls so hang-up ("terminate") isn't treated as missed
+const offeredCallOffers = new Map(); // call.id -> initial offer metadata (callerPn/chatId/from)
+const lidToPhoneMap = new Map(); // normalized @lid JID -> 10-digit phone
 let debugEvents = [];
 
 function recordDebugEvent(slotId, reason, extra = {}) {
@@ -772,6 +775,40 @@ function getIstDateStr(offsetDays = 0) {
   }
 }
 
+function extractRealPhone10FromJidOrPn(raw) {
+  const str = String(raw || "").trim();
+  if (
+    !str ||
+    str.endsWith("@lid") ||
+    str.endsWith("@g.us") ||
+    str.endsWith("@broadcast") ||
+    str.endsWith("@newsletter")
+  ) {
+    return "";
+  }
+  const userPart = str.split("@")[0].split(":")[0];
+  const p10 = normalizePhone10(userPart);
+  return p10.length === 10 ? p10 : "";
+}
+
+function normalizeLidJid(raw) {
+  const str = String(raw || "").trim();
+  if (!str || !str.endsWith("@lid")) return "";
+  return str.replace(/:\d+@lid$/i, "@lid");
+}
+
+function rememberLidPhoneMapping(lidJid, phone10) {
+  const cleanLid = normalizeLidJid(lidJid);
+  const cleanPn = normalizePhone10(phone10);
+  if (cleanLid && cleanPn.length === 10) {
+    lidToPhoneMap.set(cleanLid, cleanPn);
+    if (lidToPhoneMap.size > 2000) {
+      const firstKey = lidToPhoneMap.keys().next().value;
+      if (firstKey) lidToPhoneMap.delete(firstKey);
+    }
+  }
+}
+
 async function resolveSenderPhone10(sock, msg, chatJid) {
   const directCandidates = [
     msg?.key?.remoteJidAlt,
@@ -780,24 +817,112 @@ async function resolveSenderPhone10(sock, msg, chatJid) {
     chatJid,
   ];
   for (const cand of directCandidates) {
-    if (!cand || String(cand).endsWith("@lid")) continue;
-    const p10 = normalizePhone10(String(cand).split("@")[0]);
-    if (p10.length === 10) return p10;
+    const p10 = extractRealPhone10FromJidOrPn(cand);
+    if (p10.length === 10) {
+      if (String(chatJid || "").endsWith("@lid")) {
+        rememberLidPhoneMapping(chatJid, p10);
+      }
+      return p10;
+    }
   }
 
-  // Handle newer WhatsApp privacy @lid JIDs via Baileys lidMapping
+  // Handle newer WhatsApp privacy @lid JIDs via Baileys lidMapping + cache
   if (String(chatJid).endsWith("@lid")) {
+    const cleanLid = normalizeLidJid(chatJid);
+    const cached = lidToPhoneMap.get(cleanLid);
+    if (cached && cached.length === 10) return cached;
     try {
-      const mappedPn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(chatJid);
-      if (mappedPn) {
-        const p10 = normalizePhone10(String(mappedPn).split("@")[0]);
-        if (p10.length === 10) return p10;
+      const mappedPn =
+        (await sock?.signalRepository?.lidMapping?.getPNForLID?.(chatJid)) ||
+        (cleanLid !== chatJid ? await sock?.signalRepository?.lidMapping?.getPNForLID?.(cleanLid) : "");
+      const p10 = extractRealPhone10FromJidOrPn(mappedPn) || normalizePhone10(String(mappedPn || "").split("@")[0].split(":")[0]);
+      if (p10.length === 10) {
+        rememberLidPhoneMapping(cleanLid, p10);
+        return p10;
       }
     } catch {}
   }
 
-  const fallback = normalizePhone10(String(chatJid).split("@")[0]);
-  return fallback.length === 10 ? fallback : "";
+  return "";
+}
+
+async function resolveCallCallerInfo(sock, call, offerMeta = null) {
+  const pnCandidates = [
+    call?.callerPn,
+    call?.fromPn,
+    offerMeta?.callerPn,
+    offerMeta?.fromPn,
+    call?.chatId,
+    offerMeta?.chatId,
+    call?.from,
+    offerMeta?.from,
+  ];
+  let resolvedPhone10 = "";
+  let resolvedNonLidJid = "";
+  for (const cand of pnCandidates) {
+    const p10 = extractRealPhone10FromJidOrPn(cand);
+    if (p10.length === 10) {
+      resolvedPhone10 = p10;
+      if (String(cand || "").includes("@")) {
+        resolvedNonLidJid = String(cand).replace(/:\d+@/i, "@");
+      }
+      break;
+    }
+  }
+
+  const lidCandidate =
+    normalizeLidJid(call?.from) ||
+    normalizeLidJid(call?.chatId) ||
+    normalizeLidJid(offerMeta?.from) ||
+    normalizeLidJid(offerMeta?.chatId);
+
+  if (!resolvedPhone10 && lidCandidate) {
+    const cached = lidToPhoneMap.get(lidCandidate);
+    if (cached && cached.length === 10) {
+      resolvedPhone10 = cached;
+    }
+  }
+
+  if (!resolvedPhone10 && lidCandidate) {
+    try {
+      const rawLid = String(call?.from || offerMeta?.from || lidCandidate);
+      const mappedPn =
+        (await sock?.signalRepository?.lidMapping?.getPNForLID?.(rawLid)) ||
+        (rawLid !== lidCandidate ? await sock?.signalRepository?.lidMapping?.getPNForLID?.(lidCandidate) : "");
+      const mappedStr = String(mappedPn || "").trim();
+      const p10 =
+        extractRealPhone10FromJidOrPn(mappedStr) ||
+        normalizePhone10(mappedStr.split("@")[0].split(":")[0]);
+      if (p10.length === 10) {
+        resolvedPhone10 = p10;
+        rememberLidPhoneMapping(lidCandidate, p10);
+      }
+    } catch {}
+  }
+
+  if (!resolvedPhone10 && lidCandidate) {
+    const fupMatch = cachedFollowups.find(
+      (f) => f && normalizeLidJid(f.chatJid) === lidCandidate && normalizePhone10(f.phone).length === 10
+    );
+    if (fupMatch) {
+      resolvedPhone10 = normalizePhone10(fupMatch.phone);
+      rememberLidPhoneMapping(lidCandidate, resolvedPhone10);
+    }
+  }
+
+  if (resolvedPhone10 && lidCandidate) {
+    rememberLidPhoneMapping(lidCandidate, resolvedPhone10);
+  }
+
+  const callerJid =
+    resolvedNonLidJid ||
+    (resolvedPhone10 ? `91${resolvedPhone10}@s.whatsapp.net` : lidCandidate || String(call?.from || "").trim());
+
+  return {
+    phone10: resolvedPhone10,
+    lidJid: lidCandidate,
+    callerJid,
+  };
 }
 
 function getIgnoreSet() {
@@ -7109,52 +7234,77 @@ async function sendMissedCallWarmReply({
   source = "WHATSAPP_CALL",
   force = false,
 }) {
-  const cleanPhone10 = normalizePhone10(callerPhone10 || String(callerJid).split("@")[0]);
-  if (!cleanPhone10 || cleanPhone10.length !== 10) {
+  const cleanPhone10 =
+    callerPhone10 && normalizePhone10(callerPhone10).length === 10
+      ? normalizePhone10(callerPhone10)
+      : extractRealPhone10FromJidOrPn(callerJid);
+  const cleanLidJid = normalizeLidJid(callerJid);
+
+  if ((!cleanPhone10 || cleanPhone10.length !== 10) && !cleanLidJid) {
+    recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "invalid_phone", callerJid });
     return { sent: false, reason: "invalid_phone" };
   }
+
   const st = slotStates[slotId];
   const ownPhone10 = normalizePhone10(st?.connectedPhone || "");
-  if (ownPhone10 && cleanPhone10 === ownPhone10) {
+  const ownLidJid = normalizeLidJid(sock?.user?.lid || "");
+  if ((ownPhone10 && cleanPhone10 && cleanPhone10 === ownPhone10) || (ownLidJid && cleanLidJid && cleanLidJid === ownLidJid)) {
+    recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "self_call", phone: cleanPhone10 || cleanLidJid });
     return { sent: false, reason: "self_call" };
   }
-  if (getIgnoreSet().has(cleanPhone10) || getStaffSet().has(cleanPhone10)) {
+  if (cleanPhone10 && (getIgnoreSet().has(cleanPhone10) || getStaffSet().has(cleanPhone10))) {
+    recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "ignored_or_staff", phone: cleanPhone10 });
     return { sent: false, reason: "ignored_or_staff" };
   }
 
   const slotCfg = liveConfig.slots?.[slotId];
   if (!liveConfig.enabled || (slotCfg && slotCfg.enabled === false)) {
+    recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "bot_disabled", phone: cleanPhone10 || cleanLidJid });
     return { sent: false, reason: "bot_disabled" };
   }
 
-  const chatKey = `${slotId}:pn:${cleanPhone10}`;
-  const pausedUntil = humanPausedUntil.get(chatKey) || 0;
+  const chatKey = cleanPhone10 ? `${slotId}:pn:${cleanPhone10}` : `${slotId}:${cleanLidJid}`;
+  const lidChatKey = cleanLidJid ? `${slotId}:${cleanLidJid}` : "";
+  const pausedUntil = Math.max(
+    humanPausedUntil.get(chatKey) || 0,
+    lidChatKey ? humanPausedUntil.get(lidChatKey) || 0 : 0
+  );
   if (!force && Date.now() < pausedUntil) {
+    recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "human_paused", phone: cleanPhone10 || cleanLidJid });
     return { sent: false, reason: "human_paused" };
   }
 
-  const lastSentAt = missedCallCooldownMap.get(cleanPhone10) || 0;
-  if (!force && Date.now() - lastSentAt < 12 * 60 * 60 * 1000) {
-    return { sent: false, reason: "cooldown_12h" };
+  const targetIdentityKey = cleanPhone10 || cleanLidJid;
+  const cooldownKey = `${source}:${targetIdentityKey}`;
+  const cooldownMs = source === "WHATSAPP_CALL" ? 15 * 60 * 1000 : 4 * 60 * 60 * 1000;
+  const lastSentAt = missedCallCooldownMap.get(cooldownKey) || 0;
+  if (!force && Date.now() - lastSentAt < cooldownMs) {
+    recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "cooldown", phone: targetIdentityKey });
+    return { sent: false, reason: "cooldown" };
   }
 
   let targetJid =
-    callerJid && !String(callerJid).endsWith("@lid") && !String(callerJid).endsWith("@g.us")
-      ? callerJid
-      : `91${cleanPhone10}@s.whatsapp.net`;
+    callerJid && !String(callerJid).endsWith("@lid") && !String(callerJid).endsWith("@g.us") && !String(callerJid).endsWith("@broadcast")
+      ? String(callerJid).replace(/:\d+@/i, "@")
+      : cleanPhone10
+        ? `91${cleanPhone10}@s.whatsapp.net`
+        : cleanLidJid;
 
-  if (source === "PHONE_MISSED_CALL" && typeof sock?.onWhatsApp === "function") {
+  if (source === "PHONE_MISSED_CALL" && cleanPhone10 && typeof sock?.onWhatsApp === "function") {
     try {
       const checkRes = await sock.onWhatsApp(`91${cleanPhone10}`);
       const firstHit = Array.isArray(checkRes) ? checkRes[0] : null;
       if (!firstHit?.exists) {
+        recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "not_on_whatsapp", phone: cleanPhone10 });
         return { sent: false, reason: "not_on_whatsapp" };
       }
       if (firstHit.jid) targetJid = firstHit.jid;
     } catch {}
   }
 
-  const { parentMatch, isRegisteredParent } = resolveParentContext(chatKey, cleanPhone10);
+  const { parentMatch, isRegisteredParent } = cleanPhone10
+    ? resolveParentContext(chatKey, cleanPhone10)
+    : { parentMatch: null, isRegisteredParent: false };
   const info = getSchoolInfoVars();
   const greet = getIstGreeting();
   const sirStatusNote = getActiveSirStatusNote();
@@ -7186,7 +7336,7 @@ async function sendMissedCallWarmReply({
       botSentMessageIds.add(sent.key.id);
       setTimeout(() => botSentMessageIds.delete(sent.key.id), 5 * 60 * 1000);
     }
-    missedCallCooldownMap.set(cleanPhone10, Date.now());
+    missedCallCooldownMap.set(cooldownKey, Date.now());
     lastBotReplyAt.set(chatKey, Date.now());
     recordChatHistoryTurn(chatKey, `[Missed Call via ${source}]`, warmText);
     recordInboundForSafe24hFollowup({
@@ -7200,17 +7350,26 @@ async function sendMissedCallWarmReply({
     });
     recordChatLog({
       slotId,
-      phone: cleanPhone10,
+      phone: cleanPhone10 || cleanLidJid.split("@")[0],
       senderName: parentMatch?.parentName || callerName || "Caller",
       senderType: isRegisteredParent ? "PARENT" : "VISITOR",
       queryType: "MISSED_CALL",
       incomingText: `[Missed Call — ${source}]`,
       replyPreview: warmText,
     });
-    recordDebugEvent(slotId, "MISSED_CALL_AUTO_REPLIED", { phone: cleanPhone10, source });
+    recordDebugEvent(slotId, "MISSED_CALL_AUTO_REPLIED", {
+      phone: cleanPhone10 || cleanLidJid,
+      targetJid,
+      source,
+    });
     return { sent: true, phone10: cleanPhone10, targetJid, isRegisteredParent };
   } catch (err) {
-    console.warn(`[Slot ${slotId}] Missed call auto-reply error (${cleanPhone10}):`, err?.message || err);
+    console.warn(`[Slot ${slotId}] Missed call auto-reply error (${targetIdentityKey}):`, err?.message || err);
+    recordDebugEvent(slotId, "MISSED_CALL_SEND_FAILED", {
+      source,
+      targetJid,
+      error: err?.message || "send_failed",
+    });
     return { sent: false, reason: err?.message || "send_failed" };
   }
 }
@@ -7413,33 +7572,90 @@ async function startWhatsAppSlot(slotId) {
         try {
           if (!call?.from || call.isGroup) continue;
           const status = String(call.status || "").toLowerCase();
+          recordDebugEvent(slotId, "CALL_EVENT_RECEIVED", {
+            id: call.id || "",
+            status,
+            from: call.from,
+            callerPn: call.callerPn || call.fromPn || "",
+            chatId: call.chatId || "",
+            fromMe: Boolean(call.fromMe),
+            offline: Boolean(call.offline),
+          });
+          if (call.fromMe === true) continue;
+
+          if (status === "offer" || status === "ringing") {
+            if (call.id) {
+              offeredCallOffers.set(call.id, {
+                from: call.from,
+                chatId: call.chatId,
+                callerPn: call.callerPn,
+                fromPn: call.fromPn,
+                at: Date.now(),
+              });
+              setTimeout(() => offeredCallOffers.delete(call.id), 5 * 60 * 1000);
+            }
+            continue;
+          }
+
+          if (status === "accept") {
+            if (call.id) {
+              acceptedCallIds.add(call.id);
+              setTimeout(() => acceptedCallIds.delete(call.id), 2 * 60 * 60 * 1000);
+            }
+            continue;
+          }
+
           if (status !== "terminate" && status !== "timeout" && status !== "reject") continue;
+
+          if (call.id && acceptedCallIds.has(call.id)) {
+            acceptedCallIds.delete(call.id);
+            recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", {
+              source: "WHATSAPP_CALL",
+              reason: "call_was_answered",
+              callId: call.id,
+            });
+            continue;
+          }
+
+          if (call.offline && call.date) {
+            const callAgeMs = Date.now() - new Date(call.date).getTime();
+            if (Number.isFinite(callAgeMs) && callAgeMs > 10 * 60 * 1000) {
+              continue;
+            }
+          }
+
           if (call.id) {
             if (processedCallIds.has(call.id)) continue;
             processedCallIds.add(call.id);
             setTimeout(() => processedCallIds.delete(call.id), 5 * 60 * 1000);
           }
 
-          let resolvedPhone10 = normalizePhone10(String(call.from).split("@")[0]);
-          if (String(call.from).endsWith("@lid")) {
-            try {
-              const mapped = await sock.signalRepository?.lidMapping?.getPNForLID?.(call.from);
-              const mapped10 = normalizePhone10(String(mapped || "").split("@")[0]);
-              if (mapped10.length === 10) resolvedPhone10 = mapped10;
-            } catch {}
-          }
-          if (!resolvedPhone10 || resolvedPhone10.length !== 10) continue;
+          const offerMeta = call.id ? offeredCallOffers.get(call.id) || null : null;
+          if (call.id) offeredCallOffers.delete(call.id);
 
-          await new Promise((r) => setTimeout(r, 1500));
+          await new Promise((r) => setTimeout(r, 1200));
+          const resolved = await resolveCallCallerInfo(sock, call, offerMeta);
+          if (!resolved.phone10 && !resolved.lidJid) {
+            recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", {
+              source: "WHATSAPP_CALL",
+              reason: "unresolved_caller",
+              from: call.from,
+            });
+            continue;
+          }
+
           await sendMissedCallWarmReply({
             sock,
             slotId,
-            callerJid: call.from,
-            callerPhone10: resolvedPhone10,
+            callerJid: resolved.callerJid,
+            callerPhone10: resolved.phone10,
             source: "WHATSAPP_CALL",
           });
         } catch (callErr) {
           console.warn(`[Slot ${slotId}] Call event handler warning:`, callErr?.message || callErr);
+          recordDebugEvent(slotId, "MISSED_CALL_HANDLER_ERR", {
+            error: callErr?.message || "unknown",
+          });
         }
       }
     });
@@ -7450,8 +7666,59 @@ async function startWhatsAppSlot(slotId) {
 
       for (const msg of messages) {
         try {
-          if (!msg?.message || !msg?.key?.remoteJid) continue;
-          const chatJid = msg.key.remoteJid;
+          const chatJid = msg?.key?.remoteJid;
+          if (!chatJid) continue;
+
+          // Backup Missed-Call Handler: catch Baileys CALL_MISSED_VOICE (40) / CALL_MISSED_VIDEO (41) stubs
+          const stubType = msg?.messageStubType;
+          const isMissedCallStub =
+            stubType === 40 ||
+            stubType === 41 ||
+            String(stubType) === "CALL_MISSED_VOICE" ||
+            String(stubType) === "CALL_MISSED_VIDEO";
+
+          if (isMissedCallStub && !msg?.key?.fromMe) {
+            if (
+              !chatJid.endsWith("@g.us") &&
+              chatJid !== "status@broadcast" &&
+              !chatJid.endsWith("@newsletter") &&
+              !chatJid.endsWith("@broadcast")
+            ) {
+              const stubSec = Number(msg.messageTimestamp || 0);
+              const stubAgeSec = stubSec ? Date.now() / 1000 - stubSec : 0;
+              if (!stubSec || stubAgeSec <= 120) {
+                if (msg.key.id) {
+                  if (processedMessageIds.has(msg.key.id)) continue;
+                  processedMessageIds.add(msg.key.id);
+                  setTimeout(() => processedMessageIds.delete(msg.key.id), 5 * 60 * 1000);
+                }
+                const stubPhone10 = await resolveSenderPhone10(sock, msg, chatJid);
+                const preferredJid =
+                  msg?.key?.remoteJidAlt && !String(msg.key.remoteJidAlt).endsWith("@lid")
+                    ? msg.key.remoteJidAlt
+                    : stubPhone10
+                      ? `91${stubPhone10}@s.whatsapp.net`
+                      : chatJid;
+                recordDebugEvent(slotId, "CALL_STUB_RECEIVED", {
+                  stubType: String(stubType),
+                  chatJid,
+                  remoteJidAlt: msg?.key?.remoteJidAlt || "",
+                  resolvedPhone10: stubPhone10,
+                });
+                await sendMissedCallWarmReply({
+                  sock,
+                  slotId,
+                  callerJid: preferredJid,
+                  callerPhone10: stubPhone10,
+                  callerName: msg.pushName || "",
+                  source: "WHATSAPP_CALL",
+                });
+              }
+            }
+            continue;
+          }
+
+          if (!msg?.message) continue;
 
           // For 'append' sync batches, only process messages received in the last 45 seconds
           if (type === "append") {
