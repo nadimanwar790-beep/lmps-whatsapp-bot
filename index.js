@@ -576,6 +576,10 @@ const pendingAltVerification = new Map(); // chatKey -> { at: number, originalQu
 const verifiedAltSessions = new Map(); // chatKey -> { expiresAt: number, parentName: string, students: Array, verifiedFromPhone10: string }
 const nonTextCooldownMap = new Map(); // chatKey -> epochMs
 const sirAlertCooldownMap = new Map(); // `${phone10}:${title}` -> epochMs
+const pendingStaffConfirmations = new Map(); // ticketId -> { id, slotId, visitorChatJid, visitorChatKey, visitorPhone10, visitorName, title, summary, recipients, status, resolvedBy, createdAt }
+let nextStaffConfirmTicketSeq = 11;
+const missedCallCooldownMap = new Map(); // phone10 -> epochMs
+const processedCallIds = new Set(); // Baileys call.id dedup
 let debugEvents = [];
 
 function recordDebugEvent(slotId, reason, extra = {}) {
@@ -2961,6 +2965,103 @@ function extractCleanTokens(str, minLen = 2) {
     .filter((w) => w.length >= minLen && !ALT_LOOKUP_STOPWORDS.has(w));
 }
 
+function normalizeAdmNo(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .trim();
+}
+
+function buildDobVariantKeys(rawDob) {
+  const s = String(rawDob || "").trim();
+  if (!s) return [];
+  const keys = new Set();
+  const ymd = s.match(/\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
+  if (ymd) {
+    const [, yyyy, mmRaw, ddRaw] = ymd;
+    const dd = ddRaw.padStart(2, "0");
+    const mm = mmRaw.padStart(2, "0");
+    keys.add(`${dd}${mm}${yyyy}`);
+    keys.add(`${yyyy}${mm}${dd}`);
+  }
+  const dmy = s.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b/);
+  if (dmy) {
+    const [, ddRaw, mmRaw, yrRaw] = dmy;
+    const dd = ddRaw.padStart(2, "0");
+    const mm = mmRaw.padStart(2, "0");
+    const yyyy = yrRaw.length === 2 ? `${Number(yrRaw) > 40 ? "19" : "20"}${yrRaw}` : yrRaw;
+    keys.add(`${dd}${mm}${yyyy}`);
+    keys.add(`${yyyy}${mm}${dd}`);
+  }
+  const monthNames = {
+    jan: "01", january: "01", feb: "02", february: "02", mar: "03", march: "03",
+    apr: "04", april: "04", may: "05", jun: "06", june: "06", jul: "07", july: "07",
+    aug: "08", august: "08", sep: "09", sept: "09", september: "09",
+    oct: "10", october: "10", nov: "11", november: "11", dec: "12", december: "12",
+  };
+  const named = s.toLowerCase().match(/\b(\d{1,2})\s+([a-z]{3,9})[\s,.-]+(\d{2,4})\b/);
+  if (named && monthNames[named[2]]) {
+    const dd = named[1].padStart(2, "0");
+    const mm = monthNames[named[2]];
+    const yrRaw = named[3];
+    const yyyy = yrRaw.length === 2 ? `${Number(yrRaw) > 40 ? "19" : "20"}${yrRaw}` : yrRaw;
+    keys.add(`${dd}${mm}${yyyy}`);
+    keys.add(`${yyyy}${mm}${dd}`);
+  }
+  const digitsOnly = s.replace(/\D/g, "");
+  if (digitsOnly.length === 8) keys.add(digitsOnly);
+  return Array.from(keys);
+}
+
+function extractDobCandidatesFromText(text) {
+  const s = String(text || "");
+  if (!s) return [];
+  const keys = new Set();
+  const patterns = [
+    /\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/g,
+    /\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b/g,
+    /\b\d{1,2}\s+(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)[\s,.-]+\d{2,4}\b/gi,
+  ];
+  for (const pat of patterns) {
+    for (const m of s.matchAll(pat)) {
+      for (const k of buildDobVariantKeys(m[0])) keys.add(k);
+    }
+  }
+  return Array.from(keys);
+}
+
+function extractAdmCandidatesFromText(text) {
+  const s = String(text || "");
+  if (!s) return [];
+  const out = new Set();
+  for (const m of s.matchAll(/\b(?:LIFE|LMPS|REG|ADM|SCH|APP)[-\s/]*[A-Z0-9]{1,8}(?:[-\s/]*[A-Z0-9]{1,8})*\b/gi)) {
+    const n = normalizeAdmNo(m[0]);
+    if (n.length >= 4) out.add(n);
+  }
+  for (const m of s.matchAll(/(?:admission|adm|registration|reg|application|app)\s*(?:no\.?|number|id)?\s*[:#=-]?\s*([a-z0-9][a-z0-9\-\/]{2,24})/gi)) {
+    const n = normalizeAdmNo(m[1]);
+    if (n.length >= 3) out.add(n);
+  }
+  return Array.from(out);
+}
+
+function extractMeaningfulPersonTokens(rawName, excludeTokens = []) {
+  const rawTokens = String(rawName || "")
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const withoutHonorifics = rawTokens.filter((w) => !HONORIFIC_PREFIXES.has(w));
+  const coreTokens = withoutHonorifics.filter(
+    (w) => w.length >= 3 && !OPTIONAL_SUFFIX_TOKENS.has(w) && !excludeTokens.includes(w)
+  );
+  const fallbackTokens = withoutHonorifics.filter((w) => !excludeTokens.includes(w));
+  return {
+    rawNorm: rawTokens.join(" "),
+    meaningfulTokens: coreTokens.length > 0 ? coreTokens : fallbackTokens.length > 0 ? fallbackTokens : rawTokens,
+  };
+}
+
 function rebuildStudentSearchIndex() {
   const byKey = new Map();
 
@@ -2982,6 +3083,15 @@ function rebuildStudentSearchIndex() {
       for (const l4 of stu.phoneLast4) {
         const clean4 = String(l4 || "").replace(/\D/g, "").slice(-4);
         if (clean4.length === 4) rec.last4.add(clean4);
+      }
+    }
+    if (Array.isArray(stu.phones)) {
+      for (const sp of stu.phones) {
+        const sp10 = normalizePhone10(sp);
+        if (sp10.length === 10) {
+          rec.phones.add(sp10);
+          rec.last4.add(sp10.slice(-4));
+        }
       }
     }
     const p10 = normalizePhone10(extraPhone10);
@@ -3008,35 +3118,160 @@ function rebuildStudentSearchIndex() {
   studentSearchIndex = Array.from(byKey.values()).map((rec) => {
     const stu = rec.student;
     const nameTokens = extractCleanTokens(stu.name, 2);
-    const fatherRawTokens = String(stu.fatherName || "")
-      .toLowerCase()
-      .replace(/[^a-z\s]/g, " ")
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
-    const withoutHonorifics = fatherRawTokens.filter((w) => !HONORIFIC_PREFIXES.has(w));
-    const coreFatherTokens = withoutHonorifics.filter(
-      (w) => w.length >= 3 && !OPTIONAL_SUFFIX_TOKENS.has(w) && !nameTokens.includes(w)
-    );
-    const fallbackFatherTokens = withoutHonorifics.filter((w) => !nameTokens.includes(w));
-    const meaningfulFatherTokens =
-      coreFatherTokens.length > 0
-        ? coreFatherTokens
-        : fallbackFatherTokens.length > 0
-        ? fallbackFatherTokens
-        : fatherRawTokens;
+    const fatherParsed = extractMeaningfulPersonTokens(stu.fatherName, nameTokens);
+    const motherParsed = extractMeaningfulPersonTokens(stu.motherName, nameTokens);
+    const dobKeys = buildDobVariantKeys(stu.dob || stu.dateOfBirth || "");
+    const admNoNorm = normalizeAdmNo(stu.admissionNo || stu.registrationNo || "");
 
     return {
       student: stu,
       nameNorm: nameTokens.join(" "),
       nameTokens,
       classToken: normalizeClassToken(stu.className || stu.classId || ""),
-      fatherNorm: fatherRawTokens.join(" "),
-      fatherTokens: meaningfulFatherTokens,
+      fatherNorm: fatherParsed.rawNorm,
+      fatherTokens: fatherParsed.meaningfulTokens,
+      motherNorm: motherParsed.rawNorm,
+      motherTokens: motherParsed.meaningfulTokens,
+      dobKeys,
+      admNoNorm,
       rollNorm: String(stu.rollNo || "").trim().toLowerCase(),
       registeredPhones: Array.from(rec.phones),
       last4List: Array.from(rec.last4),
     };
   });
+}
+
+function parseVerificationSignals(combinedText, { verifyStepOnlyText = "", isActiveVerifyStep = false } = {}) {
+  const combined = String(combinedText || "");
+  const combinedLower = combined.toLowerCase();
+  const compactLower = normalizeAdmNo(combined);
+  const classToken = extractClassTokenFromQuery(combined);
+  const wordSet = new Set(extractCleanTokens(combined, 2));
+  const verifyWordSet = new Set(extractCleanTokens(verifyStepOnlyText || combined, 2));
+
+  const phones10 = [];
+  for (const m of combined.matchAll(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/g)) {
+    phones10.push(m[1]);
+  }
+  const dobKeys = extractDobCandidatesFromText(combined);
+  const dobYears = new Set(dobKeys.map((k) => k.slice(-4)).concat(dobKeys.map((k) => k.slice(0, 4))));
+  const digits4 = [];
+  for (const m of combined.matchAll(/\b(\d{4})\b/g)) {
+    const val = m[1];
+    if (dobYears.has(val) && !/(last|aakhiri|akhiri|digit|digits|mobile|phone|code|pin)\D*\b\d{4}\b/i.test(combined)) {
+      continue;
+    }
+    if (/^20(2[4-9]|30)$/.test(val) && !/(last|aakhiri|akhiri|digit|digits|mobile|phone|number|code|pin)\D*\b20(2[4-9]|30)\b/i.test(combined)) {
+      continue;
+    }
+    digits4.push(val);
+  }
+  const rollExplicitMatch = combined.match(/(?:roll(?:\s*no\.?|\s*number)?\s*[:#=-]?\s*)([a-z0-9]{1,5})\b/i);
+  const trimmedStep = String(verifyStepOnlyText || "").trim();
+  const bareRollMatch =
+    isActiveVerifyStep && /^\d{1,3}$/.test(trimmedStep) && trimmedStep !== "0" ? trimmedStep : "";
+  const rollToken = (rollExplicitMatch ? rollExplicitMatch[1] : bareRollMatch).toLowerCase();
+  const admCandidates = extractAdmCandidatesFromText(combined);
+
+  return {
+    combined,
+    combinedLower,
+    compactLower,
+    classToken,
+    wordSet,
+    verifyWordSet,
+    phones10,
+    digits4,
+    dobKeys,
+    rollToken,
+    admCandidates,
+  };
+}
+
+function evaluateStudentVerificationMatch(entry, signals, { nameQuerySource = "" } = {}) {
+  const nameLower = String(nameQuerySource || signals.combined || "").toLowerCase();
+  const nameWordSet = nameQuerySource ? new Set(extractCleanTokens(nameQuerySource, 2)) : signals.wordSet;
+
+  const fullInText = entry.nameNorm.length >= 3 && nameLower.includes(entry.nameNorm);
+  const allNameTokens = entry.nameTokens.length > 0 && entry.nameTokens.every((t) => fuzzyWordMatch(t, nameWordSet));
+  const firstTok = entry.nameTokens[0];
+  const firstNameMatch = Boolean(firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, nameWordSet));
+  const coreNameMatch = entry.nameTokens.some(
+    (t) => !HONORIFIC_PREFIXES.has(t) && t.length >= 3 && fuzzyWordMatch(t, nameWordSet)
+  );
+
+  let nameScore = 0;
+  if (fullInText) nameScore = 3;
+  else if (allNameTokens) nameScore = 2;
+  else if (firstNameMatch || coreNameMatch) nameScore = 1;
+
+  const hasName = nameScore > 0;
+  const hasClass = Boolean(signals.classToken && entry.classToken && signals.classToken === entry.classToken);
+  const hasPhone10 = signals.phones10.some((p) => entry.registeredPhones.includes(p));
+  const hasPhone4 = signals.digits4.some((d4) => entry.last4List.includes(d4));
+  const hasRoll = Boolean(signals.rollToken && entry.rollNorm && signals.rollToken === entry.rollNorm);
+  const hasFather =
+    entry.fatherTokens.length > 0 &&
+    entry.fatherTokens.some(
+      (ft) => ft.length >= 3 && (fuzzyWordMatch(ft, signals.verifyWordSet) || signals.combinedLower.includes(ft))
+    );
+  const hasMother =
+    entry.motherTokens.length > 0 &&
+    entry.motherTokens.some(
+      (mt) => mt.length >= 3 && (fuzzyWordMatch(mt, signals.verifyWordSet) || signals.combinedLower.includes(mt))
+    );
+  const hasDob = Boolean(entry.dobKeys.length > 0 && signals.dobKeys.some((dk) => entry.dobKeys.includes(dk)));
+  const hasAdmNo = Boolean(
+    entry.admNoNorm &&
+      entry.admNoNorm.length >= 4 &&
+      (signals.admCandidates.includes(entry.admNoNorm) || signals.compactLower.includes(entry.admNoNorm))
+  );
+
+  const matchedFactors = [];
+  if (hasName) matchedFactors.push("name");
+  if (hasClass) matchedFactors.push("class");
+  if (hasFather) matchedFactors.push("father");
+  if (hasMother) matchedFactors.push("mother");
+  if (hasDob) matchedFactors.push("dob");
+  if (hasAdmNo) matchedFactors.push("admNo");
+  if (hasPhone10) matchedFactors.push("phone10");
+  else if (hasPhone4) matchedFactors.push("phone4");
+  if (hasRoll) matchedFactors.push("roll");
+
+  const hasIdentifyingFactor = Boolean(
+    hasPhone10 || hasPhone4 || hasAdmNo || hasDob || hasMother || hasRoll || (hasFather && hasClass)
+  );
+  // Unlock if ANY 3 matching fields across the 7-field pool (+ Roll No), OR exact Full Name + Full 10-digit Registered Phone
+  const isThreeMatchPass = matchedFactors.length >= 3 && hasIdentifyingFactor;
+  const isFullNamePlusPhone10 = nameScore >= 2 && hasPhone10;
+
+  if (!isThreeMatchPass && !isFullNamePlusPhone10) {
+    return null;
+  }
+
+  // Prevent mismatched explicit class unless unique Admission No or Full 10-digit phone confirmed
+  if (signals.classToken && entry.classToken && signals.classToken !== entry.classToken && !hasAdmNo && !hasPhone10) {
+    return null;
+  }
+
+  const factorScore =
+    (hasAdmNo ? 7 : 0) +
+    (hasPhone10 ? 6 : 0) +
+    (hasDob ? 5 : 0) +
+    (hasPhone4 ? 4 : 0) +
+    (hasMother ? 4 : 0) +
+    (hasRoll ? 3 : 0) +
+    (hasFather ? 3 : 0) +
+    (hasClass ? 2 : 0) +
+    nameScore;
+
+  return {
+    entry,
+    nameScore,
+    matchedFactors,
+    hasStrongUniqueId: hasPhone10 || hasPhone4 || hasAdmNo || hasDob || hasRoll,
+    factorScore,
+  };
 }
 
 function resolveParentContext(chatKey, senderPhone10) {
@@ -3068,7 +3303,7 @@ function extractBareClassWhenAsked(trimmed) {
 function extractNameCandidateFromStep(trimmed) {
   const withoutLabels = String(trimmed || "")
     .replace(/\b(class|cls|kaksha|std)\s*[-:]?\s*(nursery|nursary|nur|lkg|ukg|\d{1,2}(?:th|st|nd|rd)?|x|ix|viii|vii|vi|iv|v|iii|ii|i)\b/gi, " ")
-    .replace(/\b(father(?:'s)?(?:\s*name)?|pita(?:\s*ka\s*naam)?|roll(?:\s*no\.?|\s*number)?|registered|mobile|phone)\s*[:=-]?/gi, " ");
+    .replace(/\b(father(?:'s)?(?:\s*name)?|pita(?:\s*ka\s*naam)?|mother(?:'s)?(?:\s*name)?|mata(?:\s*ka\s*naam)?|dob|birth|roll(?:\s*no\.?|\s*number)?|admission(?:\s*no\.?)?|reg(?:istration)?(?:\s*no\.?)?|registered|mobile|phone)\s*[:=-]?/gi, " ");
   const words = extractCleanTokens(withoutLabels, 2).filter((w) => !/^\d+$/.test(w));
   if (words.length === 0 || words.length > 4) return "";
   return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
@@ -3102,10 +3337,16 @@ function searchStudentsForStaff({ query = "", classHint = "" } = {}) {
   const qWordSet = new Set(qWords);
   const qLower = String(query || "").toLowerCase().trim();
   const phones10 = Array.from(String(query || "").matchAll(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/g)).map((m) => m[1]);
+  const admQueries = extractAdmCandidatesFromText(query);
 
   const scored = [];
   for (const entry of studentSearchIndex) {
     if (clsToken && entry.classToken && entry.classToken !== clsToken) continue;
+
+    if (admQueries.length > 0 && entry.admNoNorm && admQueries.includes(entry.admNoNorm)) {
+      scored.push({ entry, score: 12 });
+      continue;
+    }
 
     if (phones10.length > 0 && phones10.some((p) => entry.registeredPhones.includes(p))) {
       scored.push({ entry, score: 10 });
@@ -3125,13 +3366,14 @@ function searchStudentsForStaff({ query = "", classHint = "" } = {}) {
     const firstMatch = Boolean(firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, qWordSet));
     const anyTokenMatch = entry.nameTokens.some((t) => t.length >= 3 && fuzzyWordMatch(t, qWordSet));
     const fatherMatch = entry.fatherTokens.some((ft) => ft.length >= 3 && fuzzyWordMatch(ft, qWordSet));
+    const motherMatch = entry.motherTokens.some((mt) => mt.length >= 3 && fuzzyWordMatch(mt, qWordSet));
 
     let score = 0;
     if (fullInText) score = 8;
     else if (allTokens) score = 6;
     else if (firstMatch) score = 4;
     else if (anyTokenMatch) score = 3;
-    else if (fatherMatch) score = 2;
+    else if (fatherMatch || motherMatch) score = 2;
 
     if (score > 0) {
       if (clsToken && entry.classToken === clsToken) score += 2;
@@ -3145,7 +3387,9 @@ function searchStudentsForStaff({ query = "", classHint = "" } = {}) {
     name: entry.student.name,
     className: entry.student.className,
     rollNo: entry.student.rollNo || "",
+    admissionNo: entry.student.admissionNo || "",
     fatherName: entry.student.fatherName || "",
+    motherName: entry.student.motherName || "",
     phones: entry.registeredPhones || [],
     todayAttendance: entry.student.todayAttendance || "",
     monthlyAttendanceSummary: entry.student.monthlyAttendanceSummary || "",
@@ -3161,11 +3405,13 @@ function searchStudentsForStaff({ query = "", classHint = "" } = {}) {
 function hasMatchedStudentNameInText(text) {
   if (!text || studentSearchIndex.length === 0) return false;
   const wordSet = new Set(extractCleanTokens(text, 3));
-  if (wordSet.size === 0) return false;
+  const admCandidates = extractAdmCandidatesFromText(text);
   const lower = String(text || "").toLowerCase();
   for (const entry of studentSearchIndex) {
+    if (entry.admNoNorm && admCandidates.includes(entry.admNoNorm)) return true;
     if (entry.nameNorm.length >= 3 && lower.includes(entry.nameNorm)) return true;
     if (
+      wordSet.size > 0 &&
       entry.nameTokens.some(
         (t) => !HONORIFIC_PREFIXES.has(t) && t.length >= 3 && fuzzyWordMatch(t, wordSet)
       )
@@ -3181,68 +3427,27 @@ function trySilentVerifyFromCombinedText({ slotId, chatKey, senderPhone10, sende
   const combined = [recentText, incomingText].filter(Boolean).join("\n");
   if (!combined.trim() || studentSearchIndex.length === 0) return null;
 
-  const classToken = extractClassTokenFromQuery(combined);
-  const combinedLower = combined.toLowerCase();
-  const wordSet = new Set(extractCleanTokens(combined, 2));
-
-  const phones10 = [];
-  for (const m of combined.matchAll(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/g)) {
-    phones10.push(m[1]);
-  }
-  const digits4 = [];
-  for (const m of combined.matchAll(/\b(\d{4})\b/g)) {
-    const val = m[1];
-    if (/^20(2[4-9]|30)$/.test(val) && !/(last|aakhiri|akhiri|digit|digits|mobile|phone|number|code|pin)\D*\b20(2[4-9]|30)\b/i.test(combined)) {
-      continue;
-    }
-    digits4.push(val);
-  }
-  const rollExplicitMatch = combined.match(/(?:roll(?:\s*no\.?|\s*number)?\s*[:#=-]?\s*)([a-z0-9]{1,5})\b/i);
-  const rollToken = (rollExplicitMatch ? rollExplicitMatch[1] : "").toLowerCase();
-
-  // Need at least ONE strong verification factor to unlock student record safely
-  if (phones10.length === 0 && digits4.length === 0 && !rollToken && wordSet.size < 2) {
+  const signals = parseVerificationSignals(combined);
+  if (
+    signals.phones10.length === 0 &&
+    signals.digits4.length === 0 &&
+    signals.admCandidates.length === 0 &&
+    signals.dobKeys.length === 0 &&
+    !signals.rollToken &&
+    signals.wordSet.size < 2
+  ) {
     return null;
   }
 
   const matched = [];
   for (const entry of studentSearchIndex) {
     if (!entry.nameTokens.length) continue;
-    if (classToken && entry.classToken && classToken !== entry.classToken) continue;
-
-    const fullInText = entry.nameNorm.length >= 3 && combinedLower.includes(entry.nameNorm);
-    const allTokens = entry.nameTokens.every((t) => fuzzyWordMatch(t, wordSet));
-    const firstTok = entry.nameTokens[0];
-    const firstMatch = Boolean(firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, wordSet));
-    const coreTokMatch = entry.nameTokens.some(
-      (t) => !HONORIFIC_PREFIXES.has(t) && t.length >= 3 && fuzzyWordMatch(t, wordSet)
-    );
-
-    let nameScore = 0;
-    if (fullInText) nameScore = 3;
-    else if (allTokens) nameScore = 2;
-    else if ((firstMatch || coreTokMatch) && (classToken || phones10.length > 0 || digits4.length > 0)) nameScore = 1;
-    if (nameScore === 0) continue;
-
-    const hasPhone10 = phones10.some((p) => entry.registeredPhones.includes(p));
-    const hasPhone4 = digits4.some((d4) => entry.last4List.includes(d4));
-    const hasRoll = Boolean(rollToken && entry.rollNorm && rollToken === entry.rollNorm);
-    const hasFather =
-      entry.fatherTokens.length > 0 &&
-      entry.fatherTokens.some((ft) => ft.length >= 3 && (fuzzyWordMatch(ft, wordSet) || combinedLower.includes(ft)));
-
-    if (hasPhone10 || hasPhone4 || hasRoll || hasFather) {
-      matched.push({
-        entry,
-        nameScore,
-        hasStrongPhoneOrRoll: hasPhone10 || hasPhone4 || hasRoll,
-        factorScore: (hasPhone10 ? 5 : 0) + (hasPhone4 ? 4 : 0) + (hasRoll ? 3 : 0) + (hasFather ? 2 : 0),
-      });
-    }
+    const evalRes = evaluateStudentVerificationMatch(entry, signals);
+    if (evalRes) matched.push(evalRes);
   }
 
   if (matched.length === 0) return null;
-  matched.sort((a, b) => b.factorScore - a.factorScore || b.nameScore - a.nameScore);
+  matched.sort((a, b) => b.factorScore - a.factorScore || b.matchedFactors.length - a.matchedFactors.length || b.nameScore - a.nameScore);
   const topScore = matched[0].factorScore;
   const topCandidates = matched.filter((c) => c.factorScore === topScore);
   const firstPhones = new Set(topCandidates[0].entry.registeredPhones);
@@ -3250,7 +3455,7 @@ function trySilentVerifyFromCombinedText({ slotId, chatKey, senderPhone10, sende
     topCandidates.length === 1 ||
     (firstPhones.size > 0 && topCandidates.every((c) => c.entry.registeredPhones.some((p) => firstPhones.has(p))));
 
-  if (!allSameFamily && !topCandidates[0].hasStrongPhoneOrRoll) {
+  if (!allSameFamily && !topCandidates[0].hasStrongUniqueId) {
     return null;
   }
 
@@ -3277,9 +3482,10 @@ function trySilentVerifyFromCombinedText({ slotId, chatKey, senderPhone10, sende
   const picked = Array.from(expandedMap.values());
   const verifiedSession = {
     expiresAt: Date.now() + 30 * 60 * 1000,
-    parentName: picked[0]?.fatherName || "Parent / Guardian",
+    parentName: picked[0]?.fatherName || picked[0]?.motherName || "Parent / Guardian",
     students: picked,
     verifiedFromPhone10: senderPhone10 || "",
+    matchedFactors: topCandidates[0].matchedFactors,
   };
   verifiedAltSessions.set(chatKey, verifiedSession);
   pendingAltVerification.delete(chatKey);
@@ -3290,17 +3496,9 @@ function trySilentVerifyFromCombinedText({ slotId, chatKey, senderPhone10, sende
     phone: senderPhone10,
     senderName: verifiedSession.parentName || senderName,
     senderType: "PARENT",
-    queryType: "ALT_VERIFIED",
+    queryType: "AUTO_3MATCH_UNLOCK",
     incomingText: incomingText,
-    replyPreview: `Smart context verified for ${kidNames}`,
-  });
-  void sendSirEscalationAlert({
-    slotId,
-    fromPhone10: senderPhone10,
-    senderName: verifiedSession.parentName || senderName || "Parent",
-    senderType: "PARENT",
-    title: "Alternate Number Verified",
-    summary: `+91 ${senderPhone10 || "Unknown"} ne smart search se ${kidNames} ki jankari unlock ki (30 min session).`,
+    replyPreview: `3-Match auto unlocked (${topCandidates[0].matchedFactors.join("+")}) for ${kidNames}`,
   });
   return verifiedSession;
 }
@@ -3385,76 +3583,22 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
 
   const classLabel = formatClassDisplay(classToken);
   const combinedForVerify = hasActivePending ? `${originalQuery}\n${classLabel}\n${studentNameRaw}\n${trimmed}` : `${originalQuery}\n${classLabel}\n${studentNameRaw}`;
-  const combinedLower = combinedForVerify.toLowerCase();
+  const signals = parseVerificationSignals(combinedForVerify, {
+    verifyStepOnlyText: hasActivePending && pending.stepWaiting === "VERIFY" ? trimmed : "",
+    isActiveVerifyStep: Boolean(hasActivePending && pending.stepWaiting === "VERIFY"),
+  });
   const nameQuerySource = studentNameRaw || combinedForVerify;
-  const nameWords = extractCleanTokens(nameQuerySource, 2);
-  const nameWordSet = new Set(nameWords);
-  const verifyWordSet = new Set(extractCleanTokens(hasActivePending && pending.stepWaiting === "VERIFY" ? trimmed : combinedForVerify, 2));
-
-  // Extract Factor 2 inputs (10-digit phone, 4-digit suffix, roll no, father words)
-  const phones10 = [];
-  for (const m of combinedForVerify.matchAll(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/g)) {
-    phones10.push(m[1]);
-  }
-  const digits4 = [];
-  for (const m of combinedForVerify.matchAll(/\b(\d{4})\b/g)) {
-    const val = m[1];
-    if (/^20(2[4-9]|30)$/.test(val) && !/(last|aakhiri|akhiri|digit|digits|mobile|phone|number|code|pin)\D*\b20(2[4-9]|30)\b/i.test(combinedForVerify)) {
-      continue;
-    }
-    digits4.push(val);
-  }
-  const rollExplicitMatch = combinedForVerify.match(/(?:roll(?:\s*no\.?|\s*number)?\s*[:#=-]?\s*)([a-z0-9]{1,5})\b/i);
-  const bareRollMatch =
-    hasActivePending && pending.stepWaiting === "VERIFY" && /^\d{1,3}$/.test(trimmed) && trimmed !== "0"
-      ? trimmed
-      : "";
-  const rollToken = (rollExplicitMatch ? rollExplicitMatch[1] : bareRollMatch).toLowerCase();
-
-  // Attempt student verification if we have at least Student Name + (Class OR active Verify step)
-  const nameMatchedEntries = [];
-  if (studentNameRaw || nameWords.length > 0) {
-    for (const entry of studentSearchIndex) {
-      if (!entry.nameTokens.length) continue;
-      if (classToken && entry.classToken && classToken !== entry.classToken) continue;
-
-      const fullInText = entry.nameNorm.length >= 3 && nameQuerySource.toLowerCase().includes(entry.nameNorm);
-      const allTokensInQuery = entry.nameTokens.every((t) => fuzzyWordMatch(t, nameWordSet));
-      const firstTok = entry.nameTokens[0];
-      const firstTokMatch = firstTok && firstTok.length >= 3 && fuzzyWordMatch(firstTok, nameWordSet);
-
-      let nameScore = 0;
-      if (fullInText) nameScore = 3;
-      else if (allTokensInQuery) nameScore = 2;
-      else if (firstTokMatch && (classToken || hasPersonalStudentIntent)) nameScore = 1;
-
-      if (nameScore > 0) {
-        nameMatchedEntries.push({ entry, nameScore });
-      }
-    }
-  }
 
   const verifiedCandidates = [];
-  for (const { entry, nameScore } of nameMatchedEntries) {
-    const hasPhone10 = phones10.some((p) => entry.registeredPhones.includes(p));
-    const hasPhone4 = digits4.some((d4) => entry.last4List.includes(d4));
-    const hasRoll = Boolean(rollToken && entry.rollNorm && rollToken === entry.rollNorm);
-    const hasFather =
-      entry.fatherTokens.length > 0 &&
-      entry.fatherTokens.some((ft) => fuzzyWordMatch(ft, verifyWordSet) || combinedLower.includes(ft));
-
-    if (hasPhone10 || hasPhone4 || hasRoll || hasFather) {
-      verifiedCandidates.push({
-        entry,
-        nameScore,
-        hasStrongPhoneOrRoll: hasPhone10 || hasPhone4 || hasRoll,
-        factorScore: (hasPhone10 ? 5 : 0) + (hasPhone4 ? 4 : 0) + (hasRoll ? 3 : 0) + (hasFather ? 2 : 0),
-      });
-    }
+  for (const entry of studentSearchIndex) {
+    if (!entry.nameTokens.length) continue;
+    if (classToken && entry.classToken && classToken !== entry.classToken) continue;
+    const evalRes = evaluateStudentVerificationMatch(entry, signals, { nameQuerySource });
+    if (evalRes) verifiedCandidates.push(evalRes);
   }
 
   if (verifiedCandidates.length > 0) {
-    verifiedCandidates.sort((a, b) => b.factorScore - a.factorScore || b.nameScore - a.nameScore);
+    verifiedCandidates.sort((a, b) => b.factorScore - a.factorScore || b.matchedFactors.length - a.matchedFactors.length || b.nameScore - a.nameScore);
     const topScore = verifiedCandidates[0].factorScore;
     const topCandidates = verifiedCandidates.filter((c) => c.factorScore === topScore);
 
@@ -3464,7 +3608,7 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
       (topFirstPhones.size > 0 &&
         topCandidates.every((c) => c.entry.registeredPhones.some((p) => topFirstPhones.has(p))));
 
-    if (!allSameFamily && !topCandidates[0].hasStrongPhoneOrRoll) {
+    if (!allSameFamily && !topCandidates[0].hasStrongUniqueId) {
       pendingAltVerification.set(chatKey, {
         at: Date.now(),
         originalQuery,
@@ -3479,12 +3623,11 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
           `⏳ *Progress: 85% ${makeProgressBar(85)} (Aakhiri Confirm)*\n` +
           `✅ Class: *${classLabel || topCandidates[0].entry.student.className}* | Naam: *${studentNameRaw || topCandidates[0].entry.student.name}*\n\n` +
           `Is class me ek hi naam aur father name ke ek se zyada students darj hain.\n` +
-          `Confirm karne ke liye kripya *Roll Number* ya *School me Registered Mobile Number* (poora number ya uske *aakhiri 4 ank*) likh kar bhejein.`,
+          `Confirm karne ke liye kripya *Registered Mobile Number* (poora ya aakhiri 4 ank), *Mother Name*, *DOB*, ya *Admission/Roll No* bhejein.`,
       };
     }
 
     const pickedDirect = topCandidates.map((c) => c.entry.student);
-    // Sibling Family Expansion: Automatically unlock ALL 2-3 siblings sharing the same registered family phone(s)!
     const familyPhoneSet = new Set();
     for (const c of topCandidates) {
       for (const rp of c.entry.registeredPhones || []) {
@@ -3511,9 +3654,10 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
 
     const verifiedSession = {
       expiresAt: Date.now() + 30 * 60 * 1000,
-      parentName: picked[0]?.fatherName || "Parent / Guardian",
+      parentName: picked[0]?.fatherName || picked[0]?.motherName || "Parent / Guardian",
       students: picked,
       verifiedFromPhone10: senderPhone10 || "",
+      matchedFactors: topCandidates[0].matchedFactors,
     };
     verifiedAltSessions.set(chatKey, verifiedSession);
     pendingAltVerification.delete(chatKey);
@@ -3524,17 +3668,9 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
       phone: senderPhone10,
       senderName: verifiedSession.parentName || senderName,
       senderType: "PARENT",
-      queryType: "ALT_VERIFIED",
+      queryType: "AUTO_3MATCH_UNLOCK",
       incomingText: trimmed,
-      replyPreview: `Verified alternate number for ${kidNames}`,
-    });
-    void sendSirEscalationAlert({
-      slotId,
-      fromPhone10: senderPhone10,
-      senderName: verifiedSession.parentName || senderName || "Parent",
-      senderType: "PARENT",
-      title: "Alternate Number Verified",
-      summary: `+91 ${senderPhone10 || "Unknown"} ne Step Verification se ${kidNames} ki jankari unlock ki (30 min session).`,
+      replyPreview: `Step/3-Match unlocked (${topCandidates[0].matchedFactors.join("+")}) for ${kidNames}`,
     });
 
     const forwardText = hasActivePending ? `${originalQuery} — ${trimmed}` : trimmed;
@@ -3621,7 +3757,7 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
       reply:
         `⏳ *Progress: 75% ${makeProgressBar(75)} (Step 3/3 — Retry)*\n` +
         `✅ Class: *${classLabel}* | ✅ Naam: *${studentNameRaw}*\n\n` +
-        `Di gayi jankari records se match nahi ho payi. Kripya sahi *Father Name*, *Roll Number*, ya *School me Registered Mobile Number (poora ya aakhiri 4 ank)* likhein.\n` +
+        `Di gayi jankari records se match nahi ho payi. Kripya sahi *Father / Mother Name*, *DOB*, *Admission/Reg No*, *Roll No*, ya *Registered Mobile Number (poora ya aakhiri 4 ank)* likhein.\n` +
         `_(Agar naam/class badalna ho to *0* bhejkar dubara shuru karein ya office *${info.contact}* par call karein)_`,
     };
   }
@@ -3632,10 +3768,10 @@ async function tryVerifyOrPromptAlternateParent({ slotId, chatKey, senderPhone10
       `⏳ *Progress: 75% ${makeProgressBar(75)} (Step 3/3 — Aakhiri Step)*\n` +
       `✅ Class: *${classLabel}*\n` +
       `✅ Bachche ka Naam: *${studentNameRaw}*\n\n` +
-      `*Step 3:* Suraksha (Privacy) ke liye inme se koi *EK* jankari bhejein:\n` +
-      `1️⃣ *Father Name (Pita ka Naam)*\n` +
-      `2️⃣ *Roll Number*, ya\n` +
-      `3️⃣ *School me Registered Mobile Number* (poora number ya uske *aakhiri 4 ank*)`,
+      `*Step 3:* Suraksha (Privacy) ke liye inme se koi *EK* jankari bhejein (bina Sir waiting ke turant slip/detail mil jayegi):\n` +
+      `1️⃣ *Registered Mobile Number* (poora ya aakhiri 4 ank)\n` +
+      `2️⃣ *Father / Mother Name* ya *DOB*\n` +
+      `3️⃣ *Admission / Reg No* (jaise LIFE-2026-...) ya *Roll No*`,
   };
 }
 
@@ -3958,39 +4094,246 @@ async function createStudentLeaveInSupabase({ student, parentPhone10, reasonType
   }
 }
 
-async function sendSirEscalationAlert({ slotId, fromPhone10, senderName, senderType, title, summary }) {
-  if (liveConfig.enableAiActions === false) return;
-  const fallbackContactPhone = normalizePhone10(String(getSchoolInfoVars().contact || "").split(",")[0]);
-  const staffFirst = normalizePhone10(Array.isArray(liveConfig.staffPhones) ? liveConfig.staffPhones[0] : "");
-  const targetPhone10 =
-    normalizePhone10(liveConfig.escalationAlertPhone) || staffFirst || fallbackContactPhone;
-  if (!targetPhone10 || targetPhone10.length !== 10 || targetPhone10 === fromPhone10) return;
+function collectStaffAlertTargets(excludePhone10 = "") {
+  const targets = new Set();
+  const addPhone = (raw) => {
+    const p = normalizePhone10(raw);
+    if (p.length === 10 && p !== excludePhone10) targets.add(p);
+  };
+  addPhone(liveConfig.escalationAlertPhone);
+  if (Array.isArray(liveConfig.staffPhones)) {
+    for (const sp of liveConfig.staffPhones) addPhone(sp);
+  }
+  const contactParts = String(getSchoolInfoVars().contact || "").split(/[,/|\n]+/);
+  for (const cp of contactParts) addPhone(cp);
+  return Array.from(targets);
+}
+
+function getPreferredConnectedSock(preferredSlotId = 1) {
+  if (slotStates[preferredSlotId]?.status === "CONNECTED" && slotStates[preferredSlotId]?.sock) {
+    return { sock: slotStates[preferredSlotId].sock, slotId: Number(preferredSlotId) };
+  }
+  const fallbackSlot = Object.values(slotStates).find((s) => s.status === "CONNECTED" && s.sock);
+  return fallbackSlot ? { sock: fallbackSlot.sock, slotId: Number(fallbackSlot.slotId) } : null;
+}
+
+function createStaffConfirmationTicket({
+  slotId,
+  visitorChatJid = "",
+  visitorChatKey = "",
+  visitorPhone10 = "",
+  visitorName = "",
+  title = "Admin Alert",
+  summary = "",
+  recipients = [],
+}) {
+  const now = Date.now();
+  // Purge expired tickets (>45 mins)
+  for (const [k, v] of pendingStaffConfirmations.entries()) {
+    if (now - Number(v?.createdAt || 0) > 45 * 60 * 1000) {
+      pendingStaffConfirmations.delete(k);
+    }
+  }
+  nextStaffConfirmTicketSeq = nextStaffConfirmTicketSeq >= 999 ? 11 : nextStaffConfirmTicketSeq + 1;
+  const ticketId = String(nextStaffConfirmTicketSeq);
+  const ticket = {
+    id: ticketId,
+    slotId: Number(slotId) || 1,
+    visitorChatJid: visitorChatJid || (visitorPhone10 ? `91${visitorPhone10}@s.whatsapp.net` : ""),
+    visitorChatKey: visitorChatKey || (visitorPhone10 ? `${slotId}:pn:${visitorPhone10}` : ""),
+    visitorPhone10: visitorPhone10 || "",
+    visitorName: visitorName || "User",
+    title,
+    summary,
+    recipients,
+    status: "PENDING",
+    resolvedBy: "",
+    resolvedAt: 0,
+    createdAt: now,
+  };
+  pendingStaffConfirmations.set(ticketId, ticket);
+  return ticket;
+}
+
+async function sendSirEscalationAlert({
+  slotId,
+  fromPhone10,
+  senderName,
+  senderType,
+  title,
+  summary,
+  visitorChatJid = "",
+  visitorChatKey = "",
+  requireConfirmation = true,
+}) {
+  if (liveConfig.enableAiActions === false) return null;
+  const targets = collectStaffAlertTargets(fromPhone10);
+  if (targets.length === 0) return null;
 
   const cooldownKey = `${fromPhone10 || "unknown"}:${title}`;
-  if (Date.now() - (sirAlertCooldownMap.get(cooldownKey) || 0) < 5 * 60 * 1000) return;
+  if (Date.now() - (sirAlertCooldownMap.get(cooldownKey) || 0) < 5 * 60 * 1000) return null;
   sirAlertCooldownMap.set(cooldownKey, Date.now());
 
-  const activeSock =
-    slotStates[slotId]?.status === "CONNECTED" && slotStates[slotId]?.sock
-      ? slotStates[slotId].sock
-      : Object.values(slotStates).find((s) => s.status === "CONNECTED" && s.sock)?.sock;
-  if (!activeSock) return;
+  const conn = getPreferredConnectedSock(slotId);
+  if (!conn?.sock) return null;
+  const activeSock = conn.sock;
+
+  const canConfirm = Boolean(requireConfirmation && (visitorChatJid || (fromPhone10 && fromPhone10.length === 10)));
+  const ticket = canConfirm
+    ? createStaffConfirmationTicket({
+        slotId: conn.slotId,
+        visitorChatJid,
+        visitorChatKey,
+        visitorPhone10: fromPhone10,
+        visitorName: senderName,
+        title,
+        summary,
+        recipients: targets,
+      })
+    : null;
 
   const alertText =
-    `🔔 *SCHOOL+ AI Alert — ${title}*\n` +
+    `🔔 *SCHOOL+ Alert${ticket ? ` #${ticket.id}` : ""} — ${title}*\n` +
     `• Sender: *${senderName || "User"}* (+91 ${fromPhone10 || "Unknown"}, ${senderType})\n` +
     `• Detail: ${String(summary || "").slice(0, 320)}\n` +
-    `_Slot #${slotId} par aaya hai — SCHOOL+ Admin Panel → AI Actions me dekhein._`;
+    (ticket
+      ? `✅ *Kisi 1 Staff/Admin ke reply par confirm ho jayega:*\nReply karein: *YES ${ticket.id}* (Approve) ya *REJECT ${ticket.id}*`
+      : `_Slot #${slotId} par aaya hai — SCHOOL+ Admin Panel → AI Actions me dekhein._`);
 
-  try {
-    const sentAlert = await activeSock.sendMessage(`91${targetPhone10}@s.whatsapp.net`, { text: alertText });
-    if (sentAlert?.key?.id) {
-      botSentMessageIds.add(sentAlert.key.id);
-      setTimeout(() => botSentMessageIds.delete(sentAlert.key.id), 5 * 60 * 1000);
+  for (const targetPhone10 of targets) {
+    try {
+      const sentAlert = await activeSock.sendMessage(`91${targetPhone10}@s.whatsapp.net`, { text: alertText });
+      if (sentAlert?.key?.id) {
+        botSentMessageIds.add(sentAlert.key.id);
+        setTimeout(() => botSentMessageIds.delete(sentAlert.key.id), 5 * 60 * 1000);
+      }
+      if (targets.length > 1) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch (err) {
+      console.warn(`[Slot ${slotId}] Broadcast alert warning (${targetPhone10}):`, err?.message || err);
     }
-  } catch (err) {
-    console.warn(`[Slot ${slotId}] Escalation alert send warning:`, err?.message || err);
   }
+  return ticket;
+}
+
+async function handleStaffConfirmationReply({ slotId, senderPhone10, senderName, incomingText, sock }) {
+  const txt = String(incomingText || "").trim();
+  const m = txt.match(
+    /^(yes|y|ok|okay|haan|han|confirm|approved?|done|thik|theek|no|n|nahi|reject|rejected|cancel|decline)(?:\s*#?(\d{1,4}))?$/i
+  );
+  if (!m) return null;
+
+  const verb = m[1].toLowerCase();
+  const isApprove = /^(yes|y|ok|okay|haan|han|confirm|approved?|done|thik|theek)$/i.test(verb);
+  const explicitId = m[2] ? String(m[2]) : "";
+
+  const now = Date.now();
+  for (const [k, v] of pendingStaffConfirmations.entries()) {
+    if (now - Number(v?.createdAt || 0) > 45 * 60 * 1000) {
+      pendingStaffConfirmations.delete(k);
+    }
+  }
+
+  let ticket = null;
+  if (explicitId) {
+    ticket = pendingStaffConfirmations.get(explicitId) || null;
+    if (!ticket) {
+      return `⚠️ Alert *#${explicitId}* ab active/pending nahi mila (shayad expire ho gaya ho).`;
+    }
+  } else {
+    const activePending = Array.from(pendingStaffConfirmations.values())
+      .filter((t) => t.status === "PENDING" && now - t.createdAt <= 30 * 60 * 1000)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    if (activePending.length === 0) return null;
+    if (activePending.length > 1) {
+      const list = activePending
+        .slice(0, 4)
+        .map((t) => `• *#${t.id}* — ${t.title} (${t.visitorName || t.visitorPhone10})`)
+        .join("\n");
+      return (
+        `ℹ️ Abhi *${activePending.length} alerts* confirmation ke liye pending hain:\n${list}\n\n` +
+        `Confirm karne ke liye number likh kar bhejein, jaise: *YES ${activePending[0].id}*`
+      );
+    }
+    ticket = activePending[0];
+  }
+
+  if (ticket.status !== "PENDING") {
+    return (
+      `ℹ️ Alert *#${ticket.id}* pehle hi *${ticket.resolvedBy || "Staff"}* dwara *${ticket.status}* ho chuka hai.`
+    );
+  }
+
+  const resolverLabel = String(senderName || "").trim() || `Staff (${senderPhone10})`;
+  ticket.status = isApprove ? "CONFIRMED" : "REJECTED";
+  ticket.resolvedBy = resolverLabel;
+  ticket.resolvedAt = now;
+
+  const info = getSchoolInfoVars();
+  const conn = getPreferredConnectedSock(ticket.slotId || slotId);
+  const sendSock = sock || conn?.sock;
+
+  // 1. Immediately inform the waiting parent/visitor
+  if (sendSock && ticket.visitorChatJid) {
+    const parentMsg = isApprove
+      ? `✅ *Confirmation Update (${info.schoolName}):*\n\nNamaste *${ticket.visitorName || "Parent"}* ji! 🙏\nAapka request (*${ticket.title}*) *${resolverLabel}* dwara *Confirm / Approve* kar diya gaya hai.\n\nKisi aur madad ke liye yahin message karein ya call karein: 📞 *${info.contact}*`
+      : `ℹ️ *School Office Update (${info.schoolName}):*\n\nNamaste *${ticket.visitorName || "Parent"}* ji,\nAapka request (*${ticket.title}*) abhi office verification ke liye roka gaya hai. Kripya adhik jankari ke liye school office *${info.contact}* par sampark karein.`;
+    try {
+      const sentParent = await sendSock.sendMessage(ticket.visitorChatJid, { text: appendAiSignature(parentMsg) });
+      if (sentParent?.key?.id) {
+        botSentMessageIds.add(sentParent.key.id);
+        setTimeout(() => botSentMessageIds.delete(sentParent.key.id), 5 * 60 * 1000);
+      }
+      if (ticket.visitorChatKey) {
+        recordChatHistoryTurn(ticket.visitorChatKey, "", parentMsg);
+      }
+    } catch (err) {
+      console.warn("[Bot] Staff confirm -> visitor notify warning:", err?.message || err);
+    }
+  }
+
+  // 2. Notify remaining staff recipients so nobody handles it twice
+  if (sendSock && Array.isArray(ticket.recipients)) {
+    const otherStaff = ticket.recipients.filter((p) => p && p !== senderPhone10);
+    const staffBroadcastNote =
+      `✅ *Alert #${ticket.id} ${ticket.status}* by *${resolverLabel}*\n` +
+      `• ${ticket.title} — ${ticket.visitorName || "User"} (+91 ${ticket.visitorPhone10 || "Unknown"})\n` +
+      `_Parent ko update bhej diya gaya hai — ab aur action ki zaroorat nahi._`;
+    for (const sp of otherStaff) {
+      try {
+        const sentOther = await sendSock.sendMessage(`91${sp}@s.whatsapp.net`, { text: staffBroadcastNote });
+        if (sentOther?.key?.id) {
+          botSentMessageIds.add(sentOther.key.id);
+          setTimeout(() => botSentMessageIds.delete(sentOther.key.id), 5 * 60 * 1000);
+        }
+      } catch {}
+    }
+  }
+
+  await recordBotAction({
+    slotId: Number(slotId) || 1,
+    type: isApprove ? "STAFF_CONFIRMED" : "STAFF_REJECTED",
+    phone: ticket.visitorPhone10 || "Unknown",
+    senderName: resolverLabel,
+    summary: `Alert #${ticket.id} (${ticket.title}) ${ticket.status} by ${resolverLabel}`,
+  });
+
+  recordChatLog({
+    slotId: Number(slotId) || 1,
+    phone: ticket.visitorPhone10 || senderPhone10,
+    senderName: resolverLabel,
+    senderType: "STAFF",
+    queryType: isApprove ? "STAFF_CONFIRMED" : "STAFF_REJECTED",
+    incomingText: txt,
+    replyPreview: `Alert #${ticket.id} ${ticket.status} — Parent & ${Math.max(0, (ticket.recipients?.length || 1) - 1)} staff informed`,
+  });
+
+  return (
+    `✅ *Alert #${ticket.id} ${isApprove ? "Confirm" : "Reject"} Ho Gaya!*\n` +
+    `• Request: *${ticket.title}* (${ticket.visitorName || "User"}, +91 ${ticket.visitorPhone10 || "Unknown"})\n` +
+    `• Parent ko turant WhatsApp update bhej diya gaya hai aur baaki staff ko bhi inform kar diya gaya hai.`
+  );
 }
 
 // ── STAFF ASSISTANT HANDLERS (PHASE 4) ────────────────────────────────────────
@@ -5415,7 +5758,7 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
   } else if (senderPhone10 && getStaffSet().has(senderPhone10) && liveConfig.enableStaffAssistant !== false) {
     dynamicContext += `\n[VERIFIED SCHOOL ADMIN / STAFF MEMBER]:\nAap Admin/Staff se baat kar rahe hain. Staff kisi bhi student (jaise "Samma", "Rohan Class 3"), class attendance, fee collection, ya school records ke baare me poochhe to \`search_school_app_data\` tool se turant ASLI record nikal kar poora jawab dein.\n`;
   } else {
-    dynamicContext += `\n[PUBLIC / UNVERIFIED VISITOR GUIDELINES]:\nUpar diye gaye CLASS-WISE FEE CHART, SCHOOL FAQ/RULES, HOLIDAYS, DISCOUNT POLICY, BUS ROUTES, aur NOTICES me se (ya \`search_school_app_data\` tool chala kar) vinamrata se seedha jawab do. Kisi student ka private data ya Father Name bina verification ke mat batao. Agar user kisi bachche (jaise "Samma", "Samme", "Fee slip") ke baare me poochhe to pehle \`search_school_app_data(category="student", ...)\` chalao — agar verify ho jaye to turant detail do, warna vinamrata se Bachche ka Naam + Class ke saath Registered Mobile Number (ya last 4 ank / Father Name / Roll No) maango. KABHI ye mat likhna ki "aapka number database me unknown/new visitor ke roop me darj hai".\n`;
+    dynamicContext += `\n[PUBLIC / UNVERIFIED VISITOR GUIDELINES]:\nUpar diye gaye CLASS-WISE FEE CHART, SCHOOL FAQ/RULES, HOLIDAYS, DISCOUNT POLICY, BUS ROUTES, aur NOTICES me se (ya \`search_school_app_data\` tool chala kar) vinamrata se seedha jawab do. Kisi student ka private data ya Father Name bina verification ke mat batao. Agar user kisi bachche (jaise "Samma", "Samme", "Fee slip") ke baare me poochhe to pehle \`search_school_app_data(category="student", ...)\` chalao — agar koi 3 jankari (Naam, Class, Father Name, Mother Name, DOB, Admission/Reg No, Mobile No) match ho jaye to bina Sir ke confirmation ke turant Fee Detail aur Fee Slip de do, warna vinamrata se inme se koi 3 jankari maango. KABHI ye mat likhna ki "SIR ALERT bheja gaya hai" jab koi sirf Fee Slip ya Student Detail maang raha ho, aur KABHI ye mat likhna ki "aapka number unknown visitor ke roop me darj hai".\n`;
   }
 
   return { dynamicContext, parentMatch, isRegisteredParent };
@@ -5436,7 +5779,7 @@ const SCHOOL_SEARCH_TOOL_DECLARATION = {
       query: {
         type: "STRING",
         description:
-          "Search keyword: student name (e.g. 'Samma', 'Samme'), village/stop name, teacher name, or general topic.",
+          "Search keyword: student name (e.g. 'Samma', 'Samme'), admission/registration no (e.g. 'LIFE-2026-00374'), village/stop name, teacher name, or general topic.",
       },
       classHint: {
         type: "STRING",
@@ -5445,7 +5788,7 @@ const SCHOOL_SEARCH_TOOL_DECLARATION = {
       verifyHint: {
         type: "STRING",
         description:
-          "Optional mobile number, last 4 digits, roll number, or father name provided by user to verify student access.",
+          "Optional verification fields provided by user: mobile number, last 4 digits, roll number, father name, mother name, DOB, or admission/registration number.",
       },
     },
     required: ["category"],
@@ -5513,8 +5856,8 @@ function executeSchoolSearchTool({
         result.matchingRecordsFound = candidateCount;
         result.instruction =
           candidateCount > 0
-            ? "Matching student record found in school, but privacy verification is required before showing fees/attendance/result. Politely ask the parent for Student's Class (if missing) AND Registered Mobile Number (full or last 4 digits), Father Name, or Roll Number."
-            : "No verified student match yet. Ask whether they want their enrolled child's details (ask for Child's Full Name, Class & Registered Mobile Number / Father Name) OR New Admission details (ask which Class).";
+            ? "Matching student record found in school, but privacy verification is required before showing fees/attendance/result. Politely ask the parent for any 3 matching details (Child Name, Class, Father Name, Mother Name, DOB, Admission/Reg No, or Registered Mobile Number / last 4 digits)."
+            : "No verified student match yet. Ask whether they want their enrolled child's details (ask for any 3: Child's Name, Class, Father Name, Mother Name, DOB, Admission/Reg No, or Registered Mobile) OR New Admission details (ask which Class).";
       }
     }
   }
@@ -6016,6 +6359,8 @@ async function parseAndExecuteActionTag({
         senderType,
         title: matchedStudents.length > 1 ? `Family Leave (${matchedStudents.length} Kids)` : "Leave Application",
         summary: `${savedNames.join(", ")}: ${firstSavedLeave.fromDate} to ${firstSavedLeave.toDate} — ${firstSavedLeave.reasonText}`,
+        visitorChatKey: chatKey,
+        requireConfirmation: true,
       });
       return { cleanReply, actionExecuted: true, queryTag: "LEAVE" };
     }
@@ -6043,6 +6388,8 @@ async function parseAndExecuteActionTag({
       senderType: "VISITOR",
       title: "New Admission Lead",
       summary: detailText,
+      visitorChatKey: chatKey,
+      requireConfirmation: false,
     });
     return { cleanReply, actionExecuted: true, queryTag: "LEAD" };
   }
@@ -6079,6 +6426,8 @@ async function parseAndExecuteActionTag({
       senderType,
       title: mappedType.replace("_", " "),
       summary: summaryText,
+      visitorChatKey: chatKey,
+      requireConfirmation: true,
     });
     return { cleanReply, actionExecuted: true, queryTag: mappedType };
   }
@@ -6106,6 +6455,8 @@ async function parseAndExecuteActionTag({
       senderType,
       title: "Personal Msg (AI Paused)",
       summary: summaryText,
+      visitorChatKey: chatKey,
+      requireConfirmation: false,
     });
     return { cleanReply: finalCleanReply, actionExecuted: true, queryTag: "PERSONAL_PAUSED" };
   }
@@ -6177,7 +6528,7 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
     const recentCombined = [getRecentUserContextText(chatKey, 3, 15 * 60 * 1000), incomingText].filter(Boolean).join("\n");
     if (hasMatchedStudentNameInText(recentCombined)) {
       usedPreFetch = true;
-      dynamicContext += `\n[PRE-FETCHED STUDENT MATCH HINT]: School records me is naam ka student maujood hai, par privacy ke liye abhi verify nahi hua hai. Bina verification student/father/fee data mat dikhana; vinamrata se Class + Registered Mobile Number (ya last 4 ank / Father Name / Roll No) maang lein.\n`;
+      dynamicContext += `\n[PRE-FETCHED STUDENT MATCH HINT]: School records me is naam ka student maujood hai, par abhi 3-match verification poora nahi hua hai. Bina verification student/father/fee data mat dikhana; vinamrata se inme se koi 3 jankari maang lein: Child Name, Class, Father Name, Mother Name, DOB, Admission/Reg No, ya Registered Mobile Number. (Fee Slip ya Student Detail poochhne par SIR_ALERT KABHI mat bhejna.)\n`;
     }
   }
 
@@ -6195,7 +6546,7 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
 
   const actionInstruction =
     liveConfig.enableAiActions !== false
-      ? `\n[2-WAY ACTION TAGGING RULE]: Agar user (1) chhutti / leave maang raha hai, ya (2) Gate Pass / Early Pickup maang raha hai, ya (3) koi shikayat/complaint kar raha hai, ya (4) naye admission enquiry ke liye apna/bachche ka naam, class, gaon ya phone number de raha hai, ya (5) Admin/Principal Sir ka personal faisla zaroori hai, to apne normal WhatsApp jawab ke bilkul aakhir me ek line chhodkar sirf ek JSON tag likho:\n[[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT"|"NEW_LEAD","studentName":"child ka naam ya 'ALL'","className":"optional class","village":"optional gaon","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"short reason","summary":"1 line Hindi/Hinglish summary for Sir"}]]\n(Samanya sawalon par ye tag MAT lagana.)${hybridDataRule}${personalRule}`
+      ? `\n[2-WAY ACTION TAGGING RULE]: Agar user (1) chhutti / leave maang raha hai, ya (2) Gate Pass / Early Pickup maang raha hai, ya (3) koi shikayat/complaint kar raha hai, ya (4) naye admission enquiry ke liye apna/bachche ka naam, class, gaon ya phone number de raha hai, ya (5) document/number correction ya Admin/Principal Sir ka koi khaas personal faisla zaroori hai (NOTE: Normal Fee Slip ya Student Detail ke liye SIR_ALERT KABHI mat bhejna!), to apne normal WhatsApp jawab ke bilkul aakhir me ek line chhodkar sirf ek JSON tag likho:\n[[ACTION_JSON:{"type":"LEAVE_APPLY"|"GATE_PASS"|"COMPLAINT"|"SIR_ALERT"|"NEW_LEAD","studentName":"child ka naam ya 'ALL'","className":"optional class","village":"optional gaon","reasonType":"SICKNESS"|"WEDDING"|"TRAVEL"|"URGENT_WORK"|"OTHER","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","reason":"short reason","summary":"1 line Hindi/Hinglish summary for Sir"}]]\n(Samanya sawalon par ye tag MAT lagana.)${hybridDataRule}${personalRule}`
       : `${hybridDataRule}${personalRule}`;
 
   const finalPrompt = `${dynamicContext}${actionInstruction}${
@@ -6323,11 +6674,18 @@ APP: <PhonePe / GPay / Paytm / BHIM / Bank / UPI>
 PAID_TIME: <date aur time jo receipt par dikhe, varna NONE>
 CONFIDENCE: <HIGH | MEDIUM | LOW>
 STUDENT_HINT: <caption ya image me koi bachche ka naam/class ho to likhein, varna NONE>
+STUDENT_NAME: <image me likha Student ka poora naam agar dikhe, varna NONE>
+CLASS_NAME: <image me likhi Class agar dikhe jaise Nursery/LKG/Class 3, varna NONE>
+FATHER_NAME: <image me likha Father Name agar dikhe, varna NONE>
+MOTHER_NAME: <image me likha Mother Name agar dikhe, varna NONE>
+DOB: <image me likhi Date of Birth agar dikhe, varna NONE>
+ADM_NO: <image me likha Admission / Registration / Application No jaise LIFE-2026-00374 agar dikhe, varna NONE>
+MOBILE: <image me likhe Mobile numbers comma-separated agar dikhe, varna NONE>
 SUMMARY: <1 line Hindi/Hinglish saar>
 REPLY: <${
     isPersonalSafe
-      ? "Agar ye UPI/Fee payment screenshot hai to dhanyawad ke saath confirm karein ki note kar liya gaya hai, sir ke online aate hi confirm karke payment approve kar diya jayega aur NSTA AI ke jariye official fee receipt bhej di jayegi; agar school notice/book/homework/admission form ka sawal hai to helpful jawab likhein; agar bilkul personal/festival/meme/family photo hai to sirf __IGNORE_PERSONAL__ likhein"
-      : "Agar UPI screenshot hai to confirm karein ki note kar liya gaya hai, sir online aate hi verify karke receipt NSTA AI se bhejenge; agar school sawal/document hai to helpful jawab likhein"
+      ? "Agar ye UPI/Fee payment screenshot hai to dhanyawad ke saath confirm karein ki note kar liya gaya hai, sir ke online aate hi confirm karke payment approve kar diya jayega aur NSTA AI ke jariye official fee receipt bhej di jayegi; agar ye Admission Form / School App screenshot / Fee Card hai to saaf jawab likhein (KABHI ye mat likhein ki 'SIR ALERT bheja gaya hai'); agar school notice/book/homework ka sawal hai to helpful jawab likhein; agar bilkul personal/festival/meme/family photo hai to sirf __IGNORE_PERSONAL__ likhein"
+      : "Agar UPI screenshot hai to confirm karein ki note kar liya gaya hai; agar Admission Form / App screenshot / school document hai to helpful jawab likhein (bina SIR ALERT likhe)"
   }>`;
 
   try {
@@ -6351,6 +6709,7 @@ REPLY: <${
       const m = raw.match(new RegExp(`${key}:\\s*([^\\n]+)`, "i"));
       return m ? m[1].trim() : "";
     };
+    const cleanOcrField = (val) => (!val || /^(none|n\/a|na|null|-)$/i.test(val.trim()) ? "" : val.trim());
     const repMatch = raw.match(/REPLY:\s*([\s\S]*)$/i);
 
     const intent = grab("INTENT").toUpperCase();
@@ -6364,11 +6723,60 @@ REPLY: <${
     const paidTime = grab("PAID_TIME");
     const aiConfidence = grab("CONFIDENCE").toUpperCase() || "MEDIUM";
     const studentHint = grab("STUDENT_HINT");
+    const ocrStudentName = cleanOcrField(grab("STUDENT_NAME"));
+    const ocrClassName = cleanOcrField(grab("CLASS_NAME"));
+    const ocrFatherName = cleanOcrField(grab("FATHER_NAME"));
+    const ocrMotherName = cleanOcrField(grab("MOTHER_NAME"));
+    const ocrDob = cleanOcrField(grab("DOB"));
+    const ocrAdmNo = cleanOcrField(grab("ADM_NO"));
+    const ocrMobile = cleanOcrField(grab("MOBILE"));
     const summary = grab("SUMMARY") || caption || "WhatsApp Photo";
     let reply = (repMatch?.[1] || "").trim();
 
     if (intent === "PERSONAL_IGNORE" || reply.includes("__IGNORE_PERSONAL__")) {
       return { intent: "PERSONAL_IGNORE", summary, reply: "" };
+    }
+
+    // Auto 3-Match Verification via Vision OCR (Admission Form / App Search Screenshot / Fee Card)
+    let ocrVerifiedParent = null;
+    let ocrJustVerified = false;
+    let autoSendFeePdf = false;
+    if (intent !== "PAYMENT_PROOF" && senderType !== "STAFF") {
+      const ocrCombinedText = [
+        caption,
+        ocrStudentName ? `Student Name: ${ocrStudentName}` : "",
+        ocrClassName ? `Class: ${ocrClassName}` : "",
+        ocrFatherName ? `Father Name: ${ocrFatherName}` : "",
+        ocrMotherName ? `Mother Name: ${ocrMotherName}` : "",
+        ocrDob ? `DOB: ${ocrDob}` : "",
+        ocrAdmNo ? `Admission No: ${ocrAdmNo}` : "",
+        ocrMobile ? `Mobile: ${ocrMobile}` : "",
+        cleanOcrField(studentHint),
+        summary,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const freshSession = !isRegisteredParent
+        ? trySilentVerifyFromCombinedText({
+            slotId,
+            chatKey,
+            senderPhone10,
+            senderName,
+            incomingText: ocrCombinedText,
+          })
+        : null;
+      const activeParent = freshSession || (isRegisteredParent ? parentMatch : null);
+      if (activeParent && Array.isArray(activeParent.students) && activeParent.students.length > 0) {
+        ocrVerifiedParent = activeParent;
+        ocrJustVerified = Boolean(freshSession);
+        const capPlusSum = `${caption || ""} ${summary || ""}`.toLowerCase();
+        autoSendFeePdf =
+          ocrJustVerified ||
+          /\b(fee|fees|slip|fee\s*slip|demand\s*slip|feeslip|rasid|receipt|dues|baki|admission\s*form|form|screenshot)\b/i.test(
+            capPlusSum
+          );
+      }
     }
 
     if (intent === "PAYMENT_PROOF") {
@@ -6587,15 +6995,24 @@ REPLY: <${
           summary: `₹${amountNum} via ${paymentApp}${utrNumber ? ` (UTR: ${utrNumber})` : ""}${
             displayStudentName ? ` — ${displayStudentName} (${displayClassName})` : ""
           }. UPI Verify Desk me 1-click approve karein.`,
+          visitorChatKey: chatKey,
+          requireConfirmation: true,
         });
       }
     }
 
-    if (reply) {
+    if (reply && !autoSendFeePdf) {
       recordChatHistoryTurn(chatKey, `[Photo]: ${summary}`, reply);
     }
 
-    return { intent, summary, reply };
+    return {
+      intent,
+      summary,
+      reply,
+      verifiedParent: ocrVerifiedParent,
+      justVerified: ocrJustVerified,
+      autoSendFeePdf,
+    };
   } catch (err) {
     console.warn(`[Slot ${slotId}] Gemini vision warning:`, err?.message || err);
     recordDebugEvent(slotId, "GEMINI_VISION_ERROR", { error: String(err?.message || err).slice(0, 120) });
@@ -6679,6 +7096,122 @@ REPLY: <${
       reply: "Aapka voice note mila! Kripya apna sawal chhote text me likhein ya options ke liye *0* bhejein.",
       needsFollowup: false,
     };
+  }
+}
+
+// ── MISSED CALL & UNLINKED CALLER WARM AI REPLY ENGINE ─────────────────────────
+async function sendMissedCallWarmReply({
+  sock,
+  slotId,
+  callerJid = "",
+  callerPhone10 = "",
+  callerName = "",
+  source = "WHATSAPP_CALL",
+  force = false,
+}) {
+  const cleanPhone10 = normalizePhone10(callerPhone10 || String(callerJid).split("@")[0]);
+  if (!cleanPhone10 || cleanPhone10.length !== 10) {
+    return { sent: false, reason: "invalid_phone" };
+  }
+  const st = slotStates[slotId];
+  const ownPhone10 = normalizePhone10(st?.connectedPhone || "");
+  if (ownPhone10 && cleanPhone10 === ownPhone10) {
+    return { sent: false, reason: "self_call" };
+  }
+  if (getIgnoreSet().has(cleanPhone10) || getStaffSet().has(cleanPhone10)) {
+    return { sent: false, reason: "ignored_or_staff" };
+  }
+
+  const slotCfg = liveConfig.slots?.[slotId];
+  if (!liveConfig.enabled || (slotCfg && slotCfg.enabled === false)) {
+    return { sent: false, reason: "bot_disabled" };
+  }
+
+  const chatKey = `${slotId}:pn:${cleanPhone10}`;
+  const pausedUntil = humanPausedUntil.get(chatKey) || 0;
+  if (!force && Date.now() < pausedUntil) {
+    return { sent: false, reason: "human_paused" };
+  }
+
+  const lastSentAt = missedCallCooldownMap.get(cleanPhone10) || 0;
+  if (!force && Date.now() - lastSentAt < 12 * 60 * 60 * 1000) {
+    return { sent: false, reason: "cooldown_12h" };
+  }
+
+  let targetJid =
+    callerJid && !String(callerJid).endsWith("@lid") && !String(callerJid).endsWith("@g.us")
+      ? callerJid
+      : `91${cleanPhone10}@s.whatsapp.net`;
+
+  if (source === "PHONE_MISSED_CALL" && typeof sock?.onWhatsApp === "function") {
+    try {
+      const checkRes = await sock.onWhatsApp(`91${cleanPhone10}`);
+      const firstHit = Array.isArray(checkRes) ? checkRes[0] : null;
+      if (!firstHit?.exists) {
+        return { sent: false, reason: "not_on_whatsapp" };
+      }
+      if (firstHit.jid) targetJid = firstHit.jid;
+    } catch {}
+  }
+
+  const { parentMatch, isRegisteredParent } = resolveParentContext(chatKey, cleanPhone10);
+  const info = getSchoolInfoVars();
+  const greet = getIstGreeting();
+  const sirStatusNote = getActiveSirStatusNote();
+  const statusLine = sirStatusNote ? `\n_(${sirStatusNote})_` : "";
+
+  let warmText = "";
+  if (isRegisteredParent && parentMatch) {
+    const kidsLabel = (parentMatch.students || [])
+      .slice(0, 3)
+      .map((s) => `${s.name} (${s.className})`)
+      .join(", ");
+    const pName = parentMatch.parentName || callerName || "Parent";
+    warmText =
+      `${greet} *${pName}* ji! 🙏 (*${info.schoolName}*)\n` +
+      `Aapne abhi call kiya tha — lagta hai *Sir abhi mobile ke paas nahi hain* ya vyast hain.${statusLine}\n\n` +
+      `Aap apna zaroori sandesh yahin chhod sakte hain main Sir tak pahuncha dunga, ya agar aapko *${kidsLabel || "apne bachche"}* ki *Fee Detail / Slip, Attendance, Homework* ya school se judi koi jankari chahiye toh *main hoon na — batayein kya madad karu?* 😊`;
+  } else {
+    warmText =
+      `${greet}! 🙏 *${info.schoolName}* me sampark karne ke liye dhanyawad.\n` +
+      `Aapne abhi call kiya tha — lagta hai *Sir abhi mobile ke paas nahi hain* ya kisi kaam me vyast hain.${statusLine}\n\n` +
+      `Aap apna zaroori sandesh yahin chhod sakte hain main Sir tak pahuncha dunga, ya agar aapko *School, Admission, Fees, Bus Route* ya apne bachche se judi koi bhi jankari chahiye toh *main hoon na — aap batayein kya madad karu?* 😊\n` +
+      `_(Options dekhne ke liye *0* bhejein)_`;
+  }
+
+  try {
+    const finalMsg = appendAiSignature(warmText);
+    const sent = await sock.sendMessage(targetJid, { text: finalMsg });
+    if (sent?.key?.id) {
+      botSentMessageIds.add(sent.key.id);
+      setTimeout(() => botSentMessageIds.delete(sent.key.id), 5 * 60 * 1000);
+    }
+    missedCallCooldownMap.set(cleanPhone10, Date.now());
+    lastBotReplyAt.set(chatKey, Date.now());
+    recordChatHistoryTurn(chatKey, `[Missed Call via ${source}]`, warmText);
+    recordInboundForSafe24hFollowup({
+      slotId,
+      chatKey,
+      chatJid: targetJid,
+      phone10: cleanPhone10,
+      senderName: parentMatch?.parentName || callerName || "Caller",
+      senderType: isRegisteredParent ? "PARENT" : "VISITOR",
+      incomingText: `[Missed Call via ${source}]`,
+    });
+    recordChatLog({
+      slotId,
+      phone: cleanPhone10,
+      senderName: parentMatch?.parentName || callerName || "Caller",
+      senderType: isRegisteredParent ? "PARENT" : "VISITOR",
+      queryType: "MISSED_CALL",
+      incomingText: `[Missed Call — ${source}]`,
+      replyPreview: warmText,
+    });
+    recordDebugEvent(slotId, "MISSED_CALL_AUTO_REPLIED", { phone: cleanPhone10, source });
+    return { sent: true, phone10: cleanPhone10, targetJid, isRegisteredParent };
+  } catch (err) {
+    console.warn(`[Slot ${slotId}] Missed call auto-reply error (${cleanPhone10}):`, err?.message || err);
+    return { sent: false, reason: err?.message || "send_failed" };
   }
 }
 
@@ -6874,6 +7407,43 @@ async function startWhatsAppSlot(slotId) {
       handleBaileysMessageStatusUpdates(slotId, updates);
     });
 
+    sock.ev.on("call", async (calls) => {
+      if (st.sock !== sock || !Array.isArray(calls)) return;
+      for (const call of calls) {
+        try {
+          if (!call?.from || call.isGroup) continue;
+          const status = String(call.status || "").toLowerCase();
+          if (status !== "terminate" && status !== "timeout" && status !== "reject") continue;
+          if (call.id) {
+            if (processedCallIds.has(call.id)) continue;
+            processedCallIds.add(call.id);
+            setTimeout(() => processedCallIds.delete(call.id), 5 * 60 * 1000);
+          }
+
+          let resolvedPhone10 = normalizePhone10(String(call.from).split("@")[0]);
+          if (String(call.from).endsWith("@lid")) {
+            try {
+              const mapped = await sock.signalRepository?.lidMapping?.getPNForLID?.(call.from);
+              const mapped10 = normalizePhone10(String(mapped || "").split("@")[0]);
+              if (mapped10.length === 10) resolvedPhone10 = mapped10;
+            } catch {}
+          }
+          if (!resolvedPhone10 || resolvedPhone10.length !== 10) continue;
+
+          await new Promise((r) => setTimeout(r, 1500));
+          await sendMissedCallWarmReply({
+            sock,
+            slotId,
+            callerJid: call.from,
+            callerPhone10: resolvedPhone10,
+            source: "WHATSAPP_CALL",
+          });
+        } catch (callErr) {
+          console.warn(`[Slot ${slotId}] Call event handler warning:`, callErr?.message || callErr);
+        }
+      }
+    });
+
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
       if (!Array.isArray(messages) || messages.length === 0) return;
       if (type !== "notify" && type !== "append") return;
@@ -6935,6 +7505,26 @@ async function startWhatsAppSlot(slotId) {
                 } catch {}
               }
               continue;
+            }
+
+            if (isOwnChat && incomingText) {
+              const staffConfirmOwn = await handleStaffConfirmationReply({
+                slotId,
+                senderPhone10: ownPhone10 || chatPhone10,
+                senderName: st.connectedName || "Admin Sir",
+                incomingText,
+                sock,
+              });
+              if (staffConfirmOwn) {
+                try {
+                  const sentConfirm = await sock.sendMessage(chatJid, { text: staffConfirmOwn });
+                  if (sentConfirm?.key?.id) {
+                    botSentMessageIds.add(sentConfirm.key.id);
+                    setTimeout(() => botSentMessageIds.delete(sentConfirm.key.id), 5 * 60 * 1000);
+                  }
+                } catch {}
+                continue;
+              }
             }
 
             const cmdLower = incomingText.toLowerCase();
@@ -7125,6 +7715,121 @@ async function startWhatsAppSlot(slotId) {
             recordDebugEvent(slotId, "REPLIED_OK", { senderType, replyMode: liveConfig.replyMode });
           };
 
+          // Helper to send PDF Demand Slip or Paid Clear Receipt (usable by Vision OCR, On-Demand PDF, & Hybrid AI)
+          const sendVerifiedParentPdfSlip = async (activeParent, activePhone10, captionPrefix = "") => {
+            if (!activeParent || !Array.isArray(activeParent.students) || activeParent.students.length === 0) return false;
+            const kidsList = activeParent.students;
+            const schoolVars = {
+              ...getSchoolInfoVars(),
+              upiId: syncedSchoolUpiInfo?.upiId || "",
+            };
+            const totalDue = kidsList.reduce(
+              (sum, k) => sum + Math.max(0, Number(k.pendingDueAmount || 0)),
+              0
+            );
+            const firstKid = kidsList[0];
+
+            if (totalDue > 0) {
+              const unpaidKids = kidsList.filter((k) => Number(k.pendingDueAmount || 0) > 0);
+              const slipItem = {
+                kind: unpaidKids.length > 1 ? "FAMILY_FEE_DEMAND_PDF" : "FEE_DEMAND_PDF",
+                phone10: activePhone10 || "",
+                parentName: activeParent.parentName || "Parent",
+                studentId: unpaidKids[0].id,
+                studentName: unpaidKids.map((k) => k.name).join(", "),
+                className: unpaidKids.map((k) => k.className).join(" / "),
+                rollNo: unpaidKids[0].rollNo || "",
+                month: unpaidKids[0].feeMonth || getIstDateStr(0).slice(0, 7),
+                monthLabel: unpaidKids[0].feeMonth || "Current Due",
+                balanceDue: totalDue,
+                monthlyAmount: unpaidKids.reduce((s, k) => s + Number(k.monthlyAmount || k.pendingDueAmount || 0), 0),
+                oldArrears: unpaidKids.reduce((s, k) => s + Number(k.oldArrears || 0), 0),
+                earlyDiscount: 0,
+                netPayableWithDiscount: totalDue,
+                upiId: syncedSchoolUpiInfo?.upiId || "",
+                children: unpaidKids.map((k) => ({
+                  studentId: k.id,
+                  studentName: k.name,
+                  className: k.className,
+                  rollNo: k.rollNo || "",
+                  monthlyAmount: Number(k.monthlyAmount || k.pendingDueAmount || 0),
+                  oldArrears: Number(k.oldArrears || 0),
+                  balanceDue: Number(k.pendingDueAmount || 0),
+                })),
+              };
+              const pdfBuf = await generateFeeDemandPdfBuffer(slipItem, schoolVars);
+              const caption = `${captionPrefix}${buildOutboxWhatsAppCaption(slipItem, schoolVars)}`;
+              const target = replyJid || chatJid;
+              const sentPdf = await sock.sendMessage(target, {
+                document: pdfBuf,
+                mimetype: "application/pdf",
+                fileName: `${unpaidKids.length > 1 ? "Family_Fee_Slip" : "Fee_Demand_Slip"}_${activePhone10 || "Student"}.pdf`,
+                caption,
+              });
+              if (sentPdf?.key?.id) {
+                botSentMessageIds.add(sentPdf.key.id);
+                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
+              }
+              lastBotReplyAt.set(chatKey, Date.now());
+              recordChatHistoryTurn(chatKey, incomingText || "[Media/Photo]", caption);
+              recordChatLog({
+                slotId,
+                phone: activePhone10,
+                senderName: activeParent?.parentName || senderName,
+                senderType: "PARENT",
+                queryType: "ON_DEMAND_PDF",
+                incomingText: incomingText || "[Photo Fee Slip Request]",
+                replyPreview: `Sent ${slipItem.kind} PDF (₹${totalDue})`,
+              });
+              return true;
+            } else if (firstKid) {
+              const recItem = {
+                kind: "FEE_RECEIPT_PDF",
+                phone10: activePhone10 || "",
+                parentName: activeParent.parentName || "Parent",
+                studentId: firstKid.id,
+                studentName: kidsList.map((k) => k.name).join(", "),
+                className: kidsList.map((k) => k.className).join(" / "),
+                rollNo: firstKid.rollNo || "",
+                month: getIstDateStr(0).slice(0, 7),
+                monthLabel: firstKid.latestReceiptInfo || "All Clear",
+                amount: 0,
+                balanceDue: 0,
+                receiptNo: firstKid.latestReceiptInfo || "CLEAR",
+                paymentMode: "Verified Clear",
+              };
+              const pdfBuf = await generateFeeReceiptPdfBuffer(recItem, schoolVars);
+              const target = replyJid || chatJid;
+              const clearCaption =
+                `${captionPrefix}✅ *${schoolVars.schoolName} — Fee Clear Summary*\n` +
+                kidsList.map((k) => `• *${k.name}* (${k.className}): *${k.feeStatus || "Paid / Clear ✓"}*`).join("\n") +
+                `\n\n📄 Official Fee Status PDF upar attach hai.`;
+              const sentPdf = await sock.sendMessage(target, {
+                document: pdfBuf,
+                mimetype: "application/pdf",
+                fileName: `Fee_Clear_Receipt_${activePhone10 || "Student"}.pdf`,
+                caption: clearCaption,
+              });
+              if (sentPdf?.key?.id) {
+                botSentMessageIds.add(sentPdf.key.id);
+                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
+              }
+              lastBotReplyAt.set(chatKey, Date.now());
+              recordChatHistoryTurn(chatKey, incomingText || "[Media/Photo]", clearCaption);
+              recordChatLog({
+                slotId,
+                phone: activePhone10,
+                senderName: activeParent?.parentName || senderName,
+                senderType: "PARENT",
+                queryType: "ON_DEMAND_PDF",
+                incomingText: incomingText || "[Photo Fee Clear Request]",
+                replyPreview: "Sent Fee Clear Receipt PDF",
+              });
+              return true;
+            }
+            return false;
+          };
+
           // Rule 4: Voice Note Support (Hindi / Bhojpuri / Hinglish)
           const audioMsg = extractAudioMessage(msg);
           if (!incomingText && audioMsg) {
@@ -7227,6 +7932,44 @@ async function startWhatsAppSlot(slotId) {
                     recordDebugEvent(slotId, "IGNORED_PERSONAL_IMAGE", { senderType });
                     continue;
                   }
+                  if (visRes.verifiedParent) {
+                    parentMatch = visRes.verifiedParent;
+                    isRegisteredParent = true;
+                    senderType = "PARENT";
+                    const vKids = (parentMatch.students || []).map((s) => `${s.name} (${s.className})`).join(", ");
+                    const ocrBanner = visRes.justVerified
+                      ? `✅ *3-Match Verification Poora — 100% ${makeProgressBar(100)}*\n(${vKids})\n\n`
+                      : "";
+                    if (visRes.autoSendFeePdf) {
+                      try {
+                        const sentPdfOk = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, ocrBanner);
+                        if (sentPdfOk) continue;
+                      } catch (ocrPdfErr) {
+                        console.warn("[Bot] OCR Auto PDF error:", ocrPdfErr?.message || ocrPdfErr);
+                      }
+                    }
+                    const instantCard = tryBuildInstantParentDataReply({
+                      chatKey,
+                      parentMatch,
+                      queryText: incomingText || "fee detail",
+                      didJustVerify: true,
+                    });
+                    if (instantCard) {
+                      const fullOcrCard = ocrBanner + instantCard;
+                      await sendAndTrack(fullOcrCard);
+                      recordChatHistoryTurn(chatKey, `[Photo]${incomingText ? `: ${incomingText}` : ` (${visRes.summary})`}`, fullOcrCard);
+                      recordChatLog({
+                        slotId,
+                        phone: senderPhone10,
+                        senderName: parentMatch?.parentName || senderName,
+                        senderType: "PARENT",
+                        queryType: "VISION_3MATCH",
+                        incomingText: `[Photo]${incomingText ? `: ${incomingText}` : ` (${visRes.summary})`}`,
+                        replyPreview: fullOcrCard,
+                      });
+                      continue;
+                    }
+                  }
                   if (visRes.reply) {
                     await sendAndTrack(visRes.reply);
                     recordChatLog({
@@ -7260,7 +8003,7 @@ async function startWhatsAppSlot(slotId) {
             continue;
           }
 
-          // Rule 6: Whitelisted Principal / Director / Staff Assistant & Routine Commands
+          // Rule 6: Whitelisted Principal / Director / Staff Assistant, Multi-Staff Confirmation & Routine Commands
           if (isWhitelistedStaff) {
             const routineConfirm = await handleSirRoutineCommand({
               slotId,
@@ -7269,6 +8012,18 @@ async function startWhatsAppSlot(slotId) {
             });
             if (routineConfirm) {
               await sendAndTrack(routineConfirm);
+              continue;
+            }
+
+            const staffConfirmReply = await handleStaffConfirmationReply({
+              slotId,
+              senderPhone10,
+              senderName: senderName || "Staff",
+              incomingText,
+              sock,
+            });
+            if (staffConfirmReply) {
+              await sendAndTrack(staffConfirmReply);
               continue;
             }
 
@@ -7682,119 +8437,6 @@ async function startWhatsAppSlot(slotId) {
             continue;
           }
 
-          // Helper to send PDF Demand Slip or Paid Clear Receipt
-          const sendVerifiedParentPdfSlip = async (activeParent, activePhone10, captionPrefix = "") => {
-            if (!activeParent || !Array.isArray(activeParent.students) || activeParent.students.length === 0) return false;
-            const kidsList = activeParent.students;
-            const schoolVars = {
-              ...getSchoolInfoVars(),
-              upiId: syncedSchoolUpiInfo?.upiId || "",
-            };
-            const totalDue = kidsList.reduce(
-              (sum, k) => sum + Math.max(0, Number(k.pendingDueAmount || 0)),
-              0
-            );
-            const firstKid = kidsList[0];
-
-            if (totalDue > 0) {
-              const unpaidKids = kidsList.filter((k) => Number(k.pendingDueAmount || 0) > 0);
-              const slipItem = {
-                kind: unpaidKids.length > 1 ? "FAMILY_FEE_DEMAND_PDF" : "FEE_DEMAND_PDF",
-                phone10: activePhone10 || "",
-                parentName: activeParent.parentName || "Parent",
-                studentId: unpaidKids[0].id,
-                studentName: unpaidKids.map((k) => k.name).join(", "),
-                className: unpaidKids.map((k) => k.className).join(" / "),
-                rollNo: unpaidKids[0].rollNo || "",
-                month: unpaidKids[0].feeMonth || getIstDateStr(0).slice(0, 7),
-                monthLabel: unpaidKids[0].feeMonth || "Current Due",
-                balanceDue: totalDue,
-                monthlyAmount: unpaidKids.reduce((s, k) => s + Number(k.monthlyAmount || k.pendingDueAmount || 0), 0),
-                oldArrears: unpaidKids.reduce((s, k) => s + Number(k.oldArrears || 0), 0),
-                earlyDiscount: 0,
-                netPayableWithDiscount: totalDue,
-                upiId: syncedSchoolUpiInfo?.upiId || "",
-                children: unpaidKids.map((k) => ({
-                  studentId: k.id,
-                  studentName: k.name,
-                  className: k.className,
-                  rollNo: k.rollNo || "",
-                  monthlyAmount: Number(k.monthlyAmount || k.pendingDueAmount || 0),
-                  oldArrears: Number(k.oldArrears || 0),
-                  balanceDue: Number(k.pendingDueAmount || 0),
-                })),
-              };
-              const pdfBuf = await generateFeeDemandPdfBuffer(slipItem, schoolVars);
-              const caption = `${captionPrefix}${buildOutboxWhatsAppCaption(slipItem, schoolVars)}`;
-              const target = replyJid || chatJid;
-              const sentPdf = await sock.sendMessage(target, {
-                document: pdfBuf,
-                mimetype: "application/pdf",
-                fileName: `${unpaidKids.length > 1 ? "Family_Fee_Slip" : "Fee_Demand_Slip"}_${activePhone10 || "Student"}.pdf`,
-                caption,
-              });
-              if (sentPdf?.key?.id) {
-                botSentMessageIds.add(sentPdf.key.id);
-                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
-              }
-              recordChatHistoryTurn(chatKey, incomingText, caption);
-              recordChatLog({
-                slotId,
-                phone: activePhone10,
-                senderName: activeParent?.parentName || senderName,
-                senderType,
-                queryType: "ON_DEMAND_PDF",
-                incomingText,
-                replyPreview: `Sent ${slipItem.kind} PDF (₹${totalDue})`,
-              });
-              return true;
-            } else if (firstKid) {
-              const recItem = {
-                kind: "FEE_RECEIPT_PDF",
-                phone10: activePhone10 || "",
-                parentName: activeParent.parentName || "Parent",
-                studentId: firstKid.id,
-                studentName: kidsList.map((k) => k.name).join(", "),
-                className: kidsList.map((k) => k.className).join(" / "),
-                rollNo: firstKid.rollNo || "",
-                month: getIstDateStr(0).slice(0, 7),
-                monthLabel: firstKid.latestReceiptInfo || "All Clear",
-                amount: 0,
-                balanceDue: 0,
-                receiptNo: firstKid.latestReceiptInfo || "CLEAR",
-                paymentMode: "Verified Clear",
-              };
-              const pdfBuf = await generateFeeReceiptPdfBuffer(recItem, schoolVars);
-              const target = replyJid || chatJid;
-              const clearCaption =
-                `${captionPrefix}✅ *${schoolVars.schoolName} — Fee Clear Summary*\n` +
-                kidsList.map((k) => `• *${k.name}* (${k.className}): *${k.feeStatus || "Paid / Clear ✓"}*`).join("\n") +
-                `\n\n📄 Official Fee Status PDF upar attach hai.`;
-              const sentPdf = await sock.sendMessage(target, {
-                document: pdfBuf,
-                mimetype: "application/pdf",
-                fileName: `Fee_Clear_Receipt_${activePhone10 || "Student"}.pdf`,
-                caption: clearCaption,
-              });
-              if (sentPdf?.key?.id) {
-                botSentMessageIds.add(sentPdf.key.id);
-                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
-              }
-              recordChatHistoryTurn(chatKey, incomingText, clearCaption);
-              recordChatLog({
-                slotId,
-                phone: activePhone10,
-                senderName: activeParent?.parentName || senderName,
-                senderType,
-                queryType: "ON_DEMAND_PDF",
-                incomingText,
-                replyPreview: "Sent Fee Clear Receipt PDF",
-              });
-              return true;
-            }
-            return false;
-          };
-
           // Rule 10b: Zero-Gemini On-Demand PDF Slip / Receipt Reply + Instant Local Student Data Reply
           if (isRegisteredParent && parentMatch) {
             const pdfSearchSource = didJustVerify
@@ -7805,7 +8447,12 @@ async function startWhatsAppSlot(slotId) {
               /^(pdf|slip|fee\s*slip|demand\s*slip|feeslip|receipt\s*pdf)$/i.test(String(effectiveIncomingText || "").toLowerCase().trim()) ||
               /\b(fee\s*slip|feeslip|demand\s*slip|fee\s*card)\b/i.test(reqLower) ||
               ((/\b(pdf|slip|rasid|receipt)\b/i.test(reqLower)) &&
-                (/\b(bhej|bhejo|send|chahiye|de\s*do|download|nikal|banake)\b/i.test(reqLower)));
+                (/\b(bhej|bhejo|send|chahiye|de\s*do|download|nikal|banake)\b/i.test(reqLower))) ||
+              Boolean(
+                didJustVerify &&
+                  /\b(fee|fees|slip|receipt|rasid|dues|baki)\b/i.test(reqLower) &&
+                  !/\b(attendance|homework|result|timetable)\b/i.test(reqLower)
+              );
 
             if (asksForPdf) {
               try {
@@ -8182,6 +8829,36 @@ app.post("/api/run-fee-reminders", async (req, res) => {
   const forceDay = Number(req.body?.forceDay || 0);
   const result = await runDailyFeeDiscountAndPromiseScheduler({ forceDay, manual: true });
   res.json(result);
+});
+
+// Protected Webhook for Android SIM Missed Calls -> Warm AI WhatsApp Follow-Up (12h cooldown + IST hours guard)
+app.post("/api/missed-call", async (req, res) => {
+  if (!checkPin(req, res)) return;
+  const phone10 = normalizePhone10(req.body?.phone || req.query?.phone || "");
+  if (!phone10 || phone10.length !== 10) {
+    return res.status(400).json({ ok: false, error: "Valid 10-digit phone number required" });
+  }
+  const force = Boolean(req.body?.force === true || req.query?.force === "true");
+  const istMins = getIstMinutesOfDay();
+  // Safe hours 07:00 AM (420m) to 08:30 PM (1230m) IST unless forced
+  if (!force && (istMins < 420 || istMins > 1230)) {
+    return res.json({ ok: false, skipped: true, reason: "outside_ist_school_hours" });
+  }
+  const reqSlotId = Number(req.body?.slotId || 0);
+  const conn = getPreferredConnectedSock(reqSlotId || 1);
+  if (!conn?.sock) {
+    return res.status(503).json({ ok: false, error: "No connected WhatsApp slot available" });
+  }
+  const callerName = String(req.body?.callerName || req.body?.name || "").trim();
+  const outcome = await sendMissedCallWarmReply({
+    sock: conn.sock,
+    slotId: conn.slotId,
+    callerPhone10: phone10,
+    callerName,
+    source: "PHONE_MISSED_CALL",
+    force,
+  });
+  return res.json({ ok: Boolean(outcome?.sent), ...outcome });
 });
 
 function buildSlotPublicState(id) {
