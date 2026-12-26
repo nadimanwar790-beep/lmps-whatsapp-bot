@@ -253,25 +253,181 @@ const supabase =
     ? createClient(SUPABASE_URL, SUPABASE_KEY)
     : null;
 
-const GEMINI_KEY_LIST = Array.from(
-  new Set(
-    [GEMINI_API_KEY, ...GEMINI_API_KEYS_RAW.split(/[\s,;]+/)]
-      .map((k) => String(k || "").trim())
-      .filter(Boolean)
-  )
-);
-const geminiClients = GEMINI_KEY_LIST.map((key) => ({
-  rawKey: key,
-  keyMask: `${key.slice(0, 6)}...${key.slice(-4)}`,
-  client: new GoogleGenAI({ apiKey: key }),
+function collectGeminiKeysFromEnv() {
+  const cleanKey = (val) =>
+    String(val || "")
+      .trim()
+      .replace(/^['"]+|['"]+$/g, "")
+      .trim();
+
+  const candidates = [];
+  const primary = cleanKey(GEMINI_API_KEY);
+  if (primary) candidates.push({ rawKey: primary, envName: "GEMINI_API_KEY" });
+
+  const numberedEntries = Object.keys(process.env)
+    .map((envName) => {
+      const m = envName.match(/^GEMINI(?:_API)?_KEY_?(\d+)$/i);
+      if (!m) return null;
+      return { envName, num: Number(m[1]) };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.num - b.num);
+
+  for (const { envName } of numberedEntries) {
+    const parts = String(process.env[envName] || "")
+      .split(/[\s,;]+/)
+      .map(cleanKey)
+      .filter(Boolean);
+    for (const k of parts) {
+      candidates.push({ rawKey: k, envName });
+    }
+  }
+
+  const listKeys = GEMINI_API_KEYS_RAW.split(/[\s,;]+/)
+    .map(cleanKey)
+    .filter(Boolean);
+  for (const k of listKeys) {
+    candidates.push({ rawKey: k, envName: "GEMINI_API_KEYS" });
+  }
+
+  const seen = new Set();
+  const deduped = [];
+  for (const c of candidates) {
+    if (!c.rawKey || seen.has(c.rawKey)) continue;
+    seen.add(c.rawKey);
+    deduped.push(c);
+  }
+  return deduped;
+}
+
+const GEMINI_KEY_ENTRIES = collectGeminiKeysFromEnv();
+const geminiClients = GEMINI_KEY_ENTRIES.map((item, idx) => ({
+  slot: idx + 1,
+  label: `Key ${idx + 1}`,
+  envName: item.envName,
+  rawKey: item.rawKey,
+  keyMask: `${item.rawKey.slice(0, 6)}...${item.rawKey.slice(-4)}`,
+  client: new GoogleGenAI({ apiKey: item.rawKey }),
   discoveredModels: [],
   discoveredAt: 0,
+  cooldownUntil: 0,
+  cooldownReason: "",
+  requestsToday: 0,
+  successToday: 0,
+  rateLimitsToday: 0,
+  lastUsedAt: "",
+  lastModel: "",
+  lastError: "",
 }));
 let geminiKeyCursor = 0;
+let geminiStatsDateStr = "";
+let geminiStatsFlushTimer = null;
 let workingGeminiModel = "";
 const ai = geminiClients[0]?.client || null;
 
+function ensureGeminiStatsToday() {
+  const todayIst = getIstDateStr(0);
+  if (geminiStatsDateStr && geminiStatsDateStr === todayIst) return;
+  const isNewDay = Boolean(geminiStatsDateStr && geminiStatsDateStr !== todayIst);
+  geminiStatsDateStr = todayIst;
+  for (const entry of geminiClients) {
+    entry.requestsToday = 0;
+    entry.successToday = 0;
+    entry.rateLimitsToday = 0;
+    entry.lastError = "";
+    if (isNewDay && (entry.cooldownReason === "DAILY_LIMIT" || entry.cooldownReason === "RATE_LIMIT")) {
+      entry.cooldownUntil = 0;
+      entry.cooldownReason = "";
+    }
+  }
+  if (isNewDay) {
+    geminiKeyCursor = 0;
+  }
+}
+
+function buildGeminiStatusPayload() {
+  ensureGeminiStatsToday();
+  const now = Date.now();
+  const keys = geminiClients.map((entry, idx) => {
+    const isCooling = (entry.cooldownUntil || 0) > now;
+    const status =
+      entry.cooldownReason === "INVALID_KEY" && isCooling
+        ? "INVALID_KEY"
+        : entry.cooldownReason === "DAILY_LIMIT" && isCooling
+        ? "LIMIT_EXHAUSTED"
+        : isCooling
+        ? "COOLDOWN"
+        : idx === geminiKeyCursor
+        ? "ACTIVE"
+        : "STANDBY";
+    return {
+      slot: entry.slot,
+      label: entry.label,
+      envName: entry.envName,
+      keyMask: entry.keyMask,
+      status,
+      isActive: idx === geminiKeyCursor && !isCooling,
+      requestsToday: Number(entry.requestsToday || 0),
+      successToday: Number(entry.successToday || 0),
+      rateLimitsToday: Number(entry.rateLimitsToday || 0),
+      cooldownRemainingSec: isCooling ? Math.max(0, Math.ceil((entry.cooldownUntil - now) / 1000)) : 0,
+      cooldownReason: isCooling ? entry.cooldownReason : "",
+      lastUsedAt: entry.lastUsedAt || "",
+      lastModel: entry.lastModel || "",
+      lastError: entry.lastError || "",
+    };
+  });
+  return {
+    dateStr: geminiStatsDateStr || getIstDateStr(0),
+    mode: "SEQUENTIAL_STICKY",
+    activeKeyIndex: geminiClients.length > 0 ? geminiKeyCursor + 1 : 0,
+    activeKeyLabel: geminiClients[geminiKeyCursor]?.label || "",
+    totalKeys: geminiClients.length,
+    workingModel: workingGeminiModel || GEMINI_MODEL,
+    fallbackModel: GEMINI_FALLBACK_MODEL,
+    updatedAt: new Date().toISOString(),
+    keys,
+  };
+}
+
+async function flushGeminiStatsToSupabase() {
+  if (!supabase || !SCHOOL_ID) return;
+  try {
+    const payload = buildGeminiStatusPayload();
+    const docPath = `schools/${SCHOOL_ID}/whatsapp_bot_gemini_stats/main`;
+    await supabase.from("kv_documents").upsert(
+      {
+        path: docPath,
+        collection_path: `schools/${SCHOOL_ID}/whatsapp_bot_gemini_stats`,
+        doc_id: "main",
+        school_id: SCHOOL_ID,
+        data: {
+          id: "main",
+          schoolId: SCHOOL_ID,
+          ...payload,
+        },
+        updated_at: payload.updatedAt,
+      },
+      { onConflict: "path" }
+    );
+  } catch (err) {
+    console.warn("[Bot] Gemini stats persist warning:", err?.message || err);
+  }
+}
+
+function scheduleGeminiStatsPersist(delayMs = 2000) {
+  if (!supabase || !SCHOOL_ID) return;
+  if (geminiStatsFlushTimer) clearTimeout(geminiStatsFlushTimer);
+  geminiStatsFlushTimer = setTimeout(() => {
+    geminiStatsFlushTimer = null;
+    void flushGeminiStatsToSupabase();
+  }, delayMs);
+}
+
 // ── RUNTIME STATE ─────────────────────────────────────────────────────────────
+const DEDICATED_SCHOOL_OUTBOX_PHONE = "9835763641";
+const DEFAULT_SAFE_FEE_SLIP_PHONES = ["9835763641", "9525400122", "8227070298"];
+
 let liveConfig = {
   enabled: true,
   replyMode: "SMART_PERSONAL_SAFE", // SMART_PERSONAL_SAFE | ALL_INCOMING
@@ -286,12 +442,21 @@ let liveConfig = {
   humanPauseMinutes: 15,
   // Outbox Auto-Drip & Anti-Ban Settings
   outboxEnabled: true,
-  outboundSlotId: 2,
-  outboxMinDelaySec: 55,
-  outboxMaxDelaySec: 95,
+  outboundSlotId: 3,
+  outboxMinDelaySec: 80,
+  outboxMaxDelaySec: 130,
   outboxStartMinutes: 510, // 8:30 AM IST
   outboxEndMinutes: 1170, // 7:30 PM IST
-  outboxDailyCap: 80,
+  outboxDailyCap: 155, // 85 (School SIM 9835763641) + 35 (Ehsan Sir) + 35 (Nadim Sir)
+  primarySchoolOutboxPhone: DEDICATED_SCHOOL_OUTBOX_PHONE,
+  primarySchoolDailyCap: 85,
+  outboxPerSlotDailyCap: 35,
+  allowedOutboxPhones: [...DEFAULT_SAFE_FEE_SLIP_PHONES],
+  schoolOpeningDate: "",
+  schoolOpeningNote: "",
+  holdFeeSlipsUntilOpening: true,
+  monthlyFeeSlipAutoMode: "SAFE_4_DAY_30_31_1_2", // OFF | SAFE_4_DAY_30_31_1_2 | FAST_2_DAY_30_31_1
+  monthlySlipAppPushAtMidnight: true,
   autoWhatsappReceiptEnabled: true,
   autoWhatsappAttendanceEnabled: true,
   autoLastChanceRemindersEnabled: true,
@@ -310,11 +475,11 @@ let liveConfig = {
   ignorePhones: [],
   staffPhones: [],
   slots: {
-    1: { enabled: true, label: String(process.env.SLOT1_LABEL || "Number 1 (Primary)") },
-    2: { enabled: true, label: String(process.env.SLOT2_LABEL || "Number 2 (Secondary)") },
-    3: { enabled: process.env.SLOT3_ENABLED === "true", label: String(process.env.SLOT3_LABEL || "Number 3 (Office)") },
-    4: { enabled: process.env.SLOT4_ENABLED === "true", label: String(process.env.SLOT4_LABEL || "Number 4 (Admission)") },
-    5: { enabled: process.env.SLOT5_ENABLED === "true", label: String(process.env.SLOT5_LABEL || "Number 5 (Extra)") },
+    1: { enabled: true, label: String(process.env.SLOT1_LABEL || "Number 1 (Nadim Sir • Light Backup)"), phone: "8227070298" },
+    2: { enabled: true, label: String(process.env.SLOT2_LABEL || "Number 2 (Ehsan Sir • Light Backup)"), phone: "9525400122" },
+    3: { enabled: true, label: String(process.env.SLOT3_LABEL || "Number 3 (School SIM • Main)"), phone: "9835763641" },
+    4: { enabled: process.env.SLOT4_ENABLED === "true", label: String(process.env.SLOT4_LABEL || "Number 4 (Reply-Only)") },
+    5: { enabled: process.env.SLOT5_ENABLED === "true", label: String(process.env.SLOT5_LABEL || "Number 5 (Reply-Only)") },
   },
 };
 
@@ -365,6 +530,7 @@ let cachedPaidMap = {};
 let outboxWorkerRunning = false;
 let outboxNextAllowedAt = 0;
 let outboxDailyTracker = { dateStr: "", count: 0 };
+let slotDailyOutboxCounts = { dateStr: "", counts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } };
 let outboxFlushTimer = null;
 let outboxFlushDirty = false;
 const outboxMessageIdIndex = new Map(); // waMessageId -> outboxItemId
@@ -950,21 +1116,80 @@ function isWithinOutboxWindow(priority = 5) {
   return mins >= startMin && mins <= endMin;
 }
 
-function pickOutboundSlot() {
-  const prefId = Number(liveConfig.outboundSlotId || 2);
+function getAllowedFeeSlipPhoneSet() {
+  const configured =
+    Array.isArray(liveConfig.allowedOutboxPhones) && liveConfig.allowedOutboxPhones.length > 0
+      ? liveConfig.allowedOutboxPhones
+      : DEFAULT_SAFE_FEE_SLIP_PHONES;
+  return new Set(configured.map((p) => normalizePhone10(p)).filter((p) => p.length === 10));
+}
+
+function getSlotDailySentCount(slotId) {
+  const todayIst = getIstDateStr(0);
+  if (slotDailyOutboxCounts.dateStr !== todayIst) {
+    slotDailyOutboxCounts = { dateStr: todayIst, counts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } };
+  }
+  return Number(slotDailyOutboxCounts.counts[slotId] || 0);
+}
+
+function pickOutboundSlot(priority = 5) {
+  const allowedPhones = getAllowedFeeSlipPhoneSet();
+  const primarySchoolPhone = normalizePhone10(
+    liveConfig.primarySchoolOutboxPhone || DEDICATED_SCHOOL_OUTBOX_PHONE
+  );
+  const schoolDailyCap = Math.max(20, Number(liveConfig.primarySchoolDailyCap || 85));
+  const personalDailyCap = Math.max(10, Number(liveConfig.outboxPerSlotDailyCap || 35));
+  const isBulkOrScheduled = Number(priority || 5) > 1;
+
+  const connected = ALL_SLOT_IDS.map((id) => slotStates[id]).filter(
+    (st) => st && st.status === "CONNECTED" && st.sock
+  );
+  if (connected.length === 0) return null;
+
+  // Enforce strict 3-number whitelist (Slots 4 & 5 remain 100% Reply-Only)
+  const approvedConnected = connected.filter((st) => {
+    const p10 = normalizePhone10(st.connectedPhone || liveConfig.slots?.[st.slotId]?.phone || "");
+    return p10.length === 10 && allowedPhones.has(p10);
+  });
+
+  const getSlotCapAndWeight = (st) => {
+    const p10 = normalizePhone10(st.connectedPhone || liveConfig.slots?.[st.slotId]?.phone || "");
+    const sent = getSlotDailySentCount(st.slotId);
+    const isDedicatedSchoolSim = Boolean(primarySchoolPhone && p10 === primarySchoolPhone);
+    const cap = isDedicatedSchoolSim ? schoolDailyCap : personalDailyCap;
+    // Dedicated School SIM (9835763641) gets 0.42x load weight so it handles ~60-65% of fee slips naturally
+    const weightedLoad = isDedicatedSchoolSim ? sent * 0.42 : sent * 1.0;
+    return { sent, cap, weightedLoad };
+  };
+
+  if (isBulkOrScheduled) {
+    const eligible = approvedConnected.filter((st) => {
+      const { sent, cap } = getSlotCapAndWeight(st);
+      return sent < cap;
+    });
+    if (eligible.length === 0) return null;
+    eligible.sort((a, b) => getSlotCapAndWeight(a).weightedLoad - getSlotCapAndWeight(b).weightedLoad);
+    return eligible[0];
+  }
+
+  // Urgent 1-to-1 Paid Receipt: prefer dedicated school SIM / approved slots first
+  if (approvedConnected.length > 0) {
+    approvedConnected.sort(
+      (a, b) => getSlotCapAndWeight(a).weightedLoad - getSlotCapAndWeight(b).weightedLoad
+    );
+    return approvedConnected[0];
+  }
+
+  const prefId = Number(liveConfig.outboundSlotId || 3);
   if (prefId >= 1 && prefId <= MAX_SLOTS) {
     const pref = slotStates[prefId];
     if (pref && pref.status === "CONNECTED" && pref.sock) return pref;
   }
-  // Prefer secondary slots (2..5) over primary Slot 1 for outbound safety
   for (let id = 2; id <= MAX_SLOTS; id += 1) {
     const st = slotStates[id];
     if (st && st.status === "CONNECTED" && st.sock) return st;
   }
-  if (slotStates[1]?.status === "CONNECTED" && slotStates[1]?.sock) {
-    return slotStates[1];
-  }
-  return null;
+  return connected[0] || null;
 }
 
 async function fetchLatestPaidMapFromSupabase() {
@@ -1841,12 +2066,12 @@ async function runOutboxDripWorker() {
   if (outboxDailyTracker.dateStr !== todayIst) {
     outboxDailyTracker = { dateStr: todayIst, count: 0 };
   }
-  const dailyCap = Math.max(10, Number(liveConfig.outboxDailyCap || 80));
+  const dailyCap = Math.max(10, Number(liveConfig.outboxDailyCap || 155));
   if (Number(nextItem.priority || 5) > 1 && outboxDailyTracker.count >= dailyCap) {
     return;
   }
 
-  const slot = pickOutboundSlot();
+  const slot = pickOutboundSlot(Number(nextItem.priority || 5));
   if (!slot || !slot.sock) return;
 
   outboxWorkerRunning = true;
@@ -1988,6 +2213,11 @@ async function runOutboxDripWorker() {
     freshItem.sentAt = sentNowIso;
     freshItem.updatedAt = sentNowIso;
     outboxDailyTracker.count += 1;
+    const todayIstForSlot = getIstDateStr(0);
+    if (slotDailyOutboxCounts.dateStr !== todayIstForSlot) {
+      slotDailyOutboxCounts = { dateStr: todayIstForSlot, counts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } };
+    }
+    slotDailyOutboxCounts.counts[slot.slotId] = Number(slotDailyOutboxCounts.counts[slot.slotId] || 0) + 1;
     slot.repliedCount = (slot.repliedCount || 0) + 1;
 
     // Immediately clean pre-rendered Storage PDF (non-fatal if none or cleanup fails)
@@ -2338,6 +2568,235 @@ async function runDailyFeeDiscountAndPromiseScheduler({ forceDay = 0, manual = f
     return { ok: false, error: String(err?.message || err) };
   } finally {
     feeSchedulerRunning = false;
+  }
+}
+
+// ── MONTHLY 12:05 AM FEE SLIP QUEUE + OPENING DATE HOLD + APP DESK PUSH ───────
+let monthlySlipSchedulerRunning = false;
+
+function resolveNextBillingCycleKey(ymd) {
+  const y = Number(ymd.slice(0, 4));
+  const m = Number(ymd.slice(5, 7));
+  const nextM = m === 12 ? 1 : m + 1;
+  const nextY = m === 12 ? y + 1 : y;
+  return `${nextY}-${String(nextM).padStart(2, "0")}`;
+}
+
+async function runMonthlyAutoFeeSlipQueueGenerator({ manual = false } = {}) {
+  if (monthlySlipSchedulerRunning) return { ok: false, skipped: "already_running" };
+  if (!supabase || !SCHOOL_ID || !liveConfig.enabled || liveConfig.outboxEnabled === false) {
+    return { ok: false, skipped: "bot_or_outbox_disabled" };
+  }
+  const autoMode = String(liveConfig.monthlyFeeSlipAutoMode || "SAFE_4_DAY_30_31_1_2").toUpperCase();
+  if (!manual && autoMode === "OFF") {
+    return { ok: false, skipped: "monthly_auto_off" };
+  }
+
+  const ist = getIstDateParts();
+  const mins = getIstMinutesOfDay();
+  const openingDate = String(liveConfig.schoolOpeningDate || syncedSchoolMeta?.schoolOpeningDate || "").trim();
+  const holdUntilOpen = liveConfig.holdFeeSlipsUntilOpening !== false;
+
+  // 1. Respect School Opening Date Gate before releasing monthly fee slips
+  if (!manual && holdUntilOpen && /^\d{4}-\d{2}-\d{2}$/.test(openingDate) && ist.ymd < openingDate) {
+    return { ok: true, skipped: `held_until_opening_${openingDate}` };
+  }
+
+  // 2. Active only on month transition window (12:05 AM IST onwards):
+  //    SAFE_4_DAY_30_31_1_2 -> 30, 31, 1, 2 | FAST_2_DAY_30_31_1 -> 30, 31, 1
+  const validDays = autoMode === "FAST_2_DAY_30_31_1" ? new Set([30, 31, 1]) : new Set([30, 31, 1, 2]);
+  if (!manual && (!validDays.has(ist.day) || mins < 5)) {
+    return { ok: false, skipped: "outside_monthly_window" };
+  }
+
+  const cycleMonthKey = ist.day >= 30 ? resolveNextBillingCycleKey(ist.ymd) : ist.ymd.slice(0, 7);
+  monthlySlipSchedulerRunning = true;
+
+  try {
+    await refreshOutboxFromSupabase();
+    await fetchLatestPaidMapFromSupabase();
+
+    const schedulerPath = `schools/${SCHOOL_ID}/whatsapp_bot_scheduler/main`;
+    let schedState = {};
+    try {
+      const sRes = await supabase.from("kv_documents").select("data").eq("path", schedulerPath).maybeSingle();
+      if (sRes?.data?.data && typeof sRes.data.data === "object") {
+        schedState = sRes.data.data;
+      }
+    } catch {}
+
+    if (!manual && schedState.monthlySlipQueuedCycle === cycleMonthKey) {
+      return { ok: true, skipped: `already_queued_${cycleMonthKey}` };
+    }
+
+    const existingItems = Array.isArray(cachedOutboxDoc?.items) ? cachedOutboxDoc.items : [];
+    const existingKeys = new Set(existingItems.map((i) => String(i?.dedupeKey || "")).filter(Boolean));
+    const newlyQueued = [];
+    const appPushMsgs = [];
+    const schoolVars = getSchoolInfoVars();
+    const monthLabel = new Date(`${cycleMonthKey}-01T00:00:00`).toLocaleDateString("en-IN", {
+      month: "long",
+      year: "numeric",
+    });
+
+    const entries = Object.entries(parentDirectory || {});
+    for (const [phone10Raw, entry] of entries) {
+      const phone10 = normalizePhone10(phone10Raw);
+      if (phone10.length !== 10 || !Array.isArray(entry?.students)) continue;
+
+      const unpaidKids = entry.students.filter((s) => {
+        if (!s?.id) return false;
+        const due = Number(s.pendingDueAmount || 0);
+        if (due <= 0) return false;
+        const checkMonth = s.feeMonth || cycleMonthKey;
+        return !isStudentPaidLive(s.id, checkMonth).paid && !isStudentPaidLive(s.id, cycleMonthKey).paid;
+      });
+      if (unpaidKids.length === 0) continue;
+
+      const dedupeKey = `monthly_slip__${cycleMonthKey}__${phone10}`;
+      if (!existingKeys.has(dedupeKey)) {
+        existingKeys.add(dedupeKey);
+        const totalDue = unpaidKids.reduce((sum, k) => sum + Math.max(0, Number(k.pendingDueAmount || 0)), 0);
+        const totalMonthly = unpaidKids.reduce((sum, k) => sum + Math.max(0, Number(k.monthlyAmount || 0)), 0);
+        const totalArrears = unpaidKids.reduce((sum, k) => sum + Math.max(0, Number(k.oldArrears || 0)), 0);
+        const isFamily = unpaidKids.length > 1;
+        const nowIso = new Date().toISOString();
+
+        newlyQueued.push({
+          id: `mfs_${phone10}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          dedupeKey,
+          kind: isFamily ? "FAMILY_FEE_DEMAND_PDF" : "FEE_DEMAND_PDF",
+          status: "PENDING",
+          priority: 5, // Daytime safe rotation (8:30 AM - 7:30 PM IST) across School SIM (9835763641) + Ehsan/Nadim backups
+          phone10,
+          parentName: entry.parentName || "Parent / Guardian",
+          studentId: unpaidKids[0].id,
+          studentName: unpaidKids.map((k) => k.name).join(", "),
+          className: unpaidKids.map((k) => k.className).join(" / "),
+          rollNo: unpaidKids[0].rollNo || "",
+          month: unpaidKids[0].feeMonth || cycleMonthKey,
+          monthLabel,
+          amount: totalDue,
+          balanceDue: totalDue,
+          monthlyAmount: totalMonthly,
+          oldArrears: totalArrears,
+          upiId: syncedSchoolUpiInfo?.upiId || "",
+          schoolName: schoolVars.schoolName,
+          schoolAddress: schoolVars.address,
+          schoolPhone: schoolVars.contact,
+          dueDate: "10 तारीख तक",
+          isSiblingDiscountAccount: unpaidKids.some((k) => Boolean(k.isSiblingDiscountAccount)),
+          children: unpaidKids.map((k) => ({
+            studentId: k.id,
+            studentName: k.name,
+            className: k.className || "",
+            rollNo: k.rollNo || "",
+            month: k.feeMonth || cycleMonthKey,
+            monthLabel,
+            monthlyAmount: Number(k.monthlyAmount || 0),
+            oldArrears: Number(k.oldArrears || 0),
+            balanceDue: Number(k.pendingDueAmount || 0),
+            isSiblingDiscountAccount: Boolean(k.isSiblingDiscountAccount),
+            siblingDiscountSummary: k.siblingDiscountSummary || undefined,
+          })),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+
+      // Prepare zero-ban midnight App School Desk Alert for parents on NSTA App
+      if (liveConfig.monthlySlipAppPushAtMidnight !== false) {
+        for (const k of unpaidKids) {
+          const msgId = `fee_cycle_${cycleMonthKey.replace(/[^0-9a-z]/gi, "_")}_${k.id}`;
+          const dueVal = Math.max(0, Number(k.pendingDueAmount || 0));
+          appPushMsgs.push({
+            path: `schools/${SCHOOL_ID}/nsta_messages/${msgId}`,
+            collection_path: `schools/${SCHOOL_ID}/nsta_messages`,
+            doc_id: msgId,
+            school_id: SCHOOL_ID,
+            data: {
+              id: msgId,
+              schoolId: SCHOOL_ID,
+              threadType: "SCHOOL_DESK",
+              studentId: String(k.id),
+              studentName: k.name,
+              className: k.className || "",
+              senderRole: "SCHOOL_ADMIN",
+              senderName: `${schoolVars.schoolName} Office`,
+              title: `📋 ${monthLabel} Fee Demand Slip Ready`,
+              message: `${k.name} (${k.className || ""}) की ${monthLabel} माह की फीस स्लिप तैयार है। कुल बकाया: ₹${dueVal.toLocaleString("en-IN")}। कृपया App या स्कूल ऑफिस से 10 तारीख तक जमा कर 5% छूट का लाभ उठाएं।`,
+              type: "FEE_SLIP_ALERT",
+              createdAt: new Date().toISOString(),
+              readByParent: false,
+            },
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    if (newlyQueued.length > 0) {
+      const mergedItems = [...newlyQueued, ...existingItems].slice(0, 800);
+      cachedOutboxDoc = {
+        ...cachedOutboxDoc,
+        items: mergedItems,
+        updatedAt: new Date().toISOString(),
+      };
+      await flushOutboxDocToSupabase();
+    }
+
+    // Write NSTA App School Desk midnight alerts in batches of 50
+    for (let i = 0; i < appPushMsgs.length; i += 50) {
+      try {
+        await supabase.from("kv_documents").upsert(appPushMsgs.slice(i, i + 50), { onConflict: "path" });
+      } catch {}
+    }
+
+    // Optionally nudge web push notification endpoint if configured
+    if (appPushMsgs.length > 0 && liveConfig.portalUrl && process.env.CRON_SECRET) {
+      try {
+        await fetch(`${liveConfig.portalUrl.replace(/\/+$/, "")}/api/push-router?action=trigger-cron`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${process.env.CRON_SECRET}`,
+          },
+          body: JSON.stringify({ schoolId: SCHOOL_ID, reason: "monthly_fee_slip_midnight" }),
+        }).catch(() => {});
+      } catch {}
+    }
+
+    schedState.monthlySlipQueuedCycle = cycleMonthKey;
+    schedState.monthlySlipQueuedCount = newlyQueued.length;
+    schedState.monthlySlipAppAlertsCount = appPushMsgs.length;
+    schedState.monthlySlipQueuedAt = new Date().toISOString();
+
+    await supabase.from("kv_documents").upsert(
+      {
+        path: schedulerPath,
+        collection_path: `schools/${SCHOOL_ID}/whatsapp_bot_scheduler`,
+        doc_id: "main",
+        school_id: SCHOOL_ID,
+        data: schedState,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "path" }
+    );
+
+    if (newlyQueued.length > 0 || appPushMsgs.length > 0) {
+      recordDebugEvent(0, "MONTHLY_FEE_SLIP_SCHEDULED", {
+        cycle: cycleMonthKey,
+        whatsappQueued: newlyQueued.length,
+        appAlerts: appPushMsgs.length,
+      });
+    }
+
+    return { ok: true, cycle: cycleMonthKey, whatsappQueued: newlyQueued.length, appAlerts: appPushMsgs.length };
+  } catch (err) {
+    console.warn("[Bot] Monthly fee slip queue generator warning:", err?.message || err);
+    return { ok: false, error: String(err?.message || err) };
+  } finally {
+    monthlySlipSchedulerRunning = false;
   }
 }
 
@@ -3199,7 +3658,11 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
   const wantsTimetable = /(timetable|time\s*table|period|routine|subject\s*kaun)/i.test(lower);
   const wantsTeachers = /(teacher|class\s*teacher|madam|kaun\s*padhata|kaun\s*padhati)/i.test(lower);
   const wantsResultOrBus = /(result|marks|exam|test|marksheet|bus|van|driver|route)/i.test(lower);
+  const wantsOpeningQuestion = /(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|school\s*kab\s*chalu)/i.test(lower);
   const wantsNoticeOrHoliday = /(notice|holiday|chhutti\s*hai|band|khulega|calendar)/i.test(lower);
+  if (wantsOpeningQuestion && !wantsFee && !wantsAttendance) {
+    return formatSchoolOpeningReply();
+  }
   const wantsFullCard =
     didJustVerify &&
     !wantsFee &&
@@ -4077,8 +4540,42 @@ function formatTimetableReply(queryText = "", preferredClasses = []) {
   );
 }
 
+function getSchoolOpeningInfo() {
+  const rawDate = String(liveConfig.schoolOpeningDate || syncedSchoolMeta?.schoolOpeningDate || "").trim();
+  const note = String(liveConfig.schoolOpeningNote || syncedSchoolMeta?.schoolOpeningNote || "").trim();
+  let formatted = "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    try {
+      const dt = new Date(`${rawDate}T00:00:00+05:30`);
+      formatted = dt.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    } catch {
+      formatted = rawDate;
+    }
+  } else {
+    formatted = rawDate;
+  }
+  return { rawDate, formatted, note };
+}
+
+function formatSchoolOpeningReply() {
+  const info = getSchoolInfoVars();
+  const op = getSchoolOpeningInfo();
+  if (!op.formatted && !op.note) {
+    return formatHolidaysAndNoticesReply();
+  }
+  return (
+    `${getIstGreeting()}! 🏫 *${info.schoolName} — School Opening Information*\n\n` +
+    (op.formatted ? `📅 *स्कूल खुलने की तारीख:* *${op.formatted}*\n` : "") +
+    (op.note ? `📝 *विशेष सूचना:* ${op.note}\n` : "") +
+    `\n📍 *पता:* ${info.address}\n` +
+    `📞 *ऑफिस हेल्पलाइन:* ${info.contact}\n\n` +
+    `_अधिक जानकारी या मेन्यू के लिए *0* भेजें।_`
+  );
+}
+
 function formatHolidaysAndNoticesReply() {
   const info = getSchoolInfoVars();
+  const op = getSchoolOpeningInfo();
   const noticeBlock = buildNoticesBlock();
   const holidays = Array.isArray(syncedHolidays) ? syncedHolidays : [];
   const holidayLines =
@@ -4091,8 +4588,12 @@ function formatHolidaysAndNoticesReply() {
           )
           .join("\n")
       : "";
+  const openingBanner = op.formatted || op.note
+    ? `🏫 *School Opening Update:* ${op.formatted ? `*${op.formatted}*` : ""}${op.note ? ` — ${op.note}` : ""}\n\n`
+    : "";
   return (
-    `${getIstGreeting()}! 🙏 *${info.schoolName} — Holidays & Notice Board*\n\n` +
+    `${getIstGreeting()}! 🙏 *${info.schoolName} — Opening, Holidays & Notice Board*\n\n` +
+    `${openingBanner}` +
     `${noticeBlock}` +
     (holidayLines ? `\n\n🗓️ *Aagami Chhuttiyan (School Holidays):*\n${holidayLines}` : "") +
     `\n\n_Menu ke liye *0* bhejein._`
@@ -4443,7 +4944,7 @@ async function refreshSchoolConfigFromSupabase() {
       const nextSlots = {};
       for (const id of ALL_SLOT_IDS) {
         const key = String(id);
-        const defaultEnabled = id <= 2;
+        const defaultEnabled = id <= 3;
         const incomingSlot = d.slots?.[key];
         nextSlots[id] = {
           enabled:
@@ -4451,6 +4952,7 @@ async function refreshSchoolConfigFromSupabase() {
               ? incomingSlot.enabled
               : (liveConfig.slots[id]?.enabled ?? defaultEnabled),
           label: String(incomingSlot?.label || liveConfig.slots[id]?.label || `Number ${id}`),
+          phone: normalizePhone10(incomingSlot?.phone || liveConfig.slots[id]?.phone || ""),
         };
       }
 
@@ -4474,12 +4976,28 @@ async function refreshSchoolConfigFromSupabase() {
             : "✨ _Message generated by NSTA AI_",
         humanPauseMinutes: Number(d.humanPauseMinutes) > 0 ? Number(d.humanPauseMinutes) : 15,
         outboxEnabled: d.outboxEnabled !== false,
-        outboundSlotId: Number(d.outboundSlotId) >= 1 && Number(d.outboundSlotId) <= MAX_SLOTS ? Number(d.outboundSlotId) : 2,
-        outboxMinDelaySec: Number(d.outboxMinDelaySec) >= 25 ? Number(d.outboxMinDelaySec) : 55,
-        outboxMaxDelaySec: Number(d.outboxMaxDelaySec) >= 40 ? Number(d.outboxMaxDelaySec) : 95,
+        outboundSlotId: Number(d.outboundSlotId) >= 1 && Number(d.outboundSlotId) <= MAX_SLOTS ? Number(d.outboundSlotId) : 3,
+        outboxMinDelaySec: Number(d.outboxMinDelaySec) >= 25 ? Number(d.outboxMinDelaySec) : 80,
+        outboxMaxDelaySec: Number(d.outboxMaxDelaySec) >= 40 ? Number(d.outboxMaxDelaySec) : 130,
         outboxStartMinutes: Number(d.outboxStartMinutes) >= 300 ? Number(d.outboxStartMinutes) : 510,
         outboxEndMinutes: Number(d.outboxEndMinutes) >= 600 ? Number(d.outboxEndMinutes) : 1170,
-        outboxDailyCap: Number(d.outboxDailyCap) >= 10 ? Number(d.outboxDailyCap) : 80,
+        outboxDailyCap: Number(d.outboxDailyCap) >= 10 ? Number(d.outboxDailyCap) : 155,
+        primarySchoolOutboxPhone:
+          normalizePhone10(d.primarySchoolOutboxPhone) || DEDICATED_SCHOOL_OUTBOX_PHONE,
+        primarySchoolDailyCap: Number(d.primarySchoolDailyCap) >= 20 ? Number(d.primarySchoolDailyCap) : 85,
+        outboxPerSlotDailyCap: Number(d.outboxPerSlotDailyCap) >= 10 ? Number(d.outboxPerSlotDailyCap) : 35,
+        allowedOutboxPhones:
+          Array.isArray(d.allowedOutboxPhones) && d.allowedOutboxPhones.length > 0
+            ? d.allowedOutboxPhones.map((p) => normalizePhone10(p)).filter((p) => p.length === 10)
+            : [...DEFAULT_SAFE_FEE_SLIP_PHONES],
+        schoolOpeningDate: String(d.schoolOpeningDate || liveConfig.schoolOpeningDate || "").trim(),
+        schoolOpeningNote: String(d.schoolOpeningNote || liveConfig.schoolOpeningNote || "").trim(),
+        holdFeeSlipsUntilOpening: d.holdFeeSlipsUntilOpening !== false,
+        monthlyFeeSlipAutoMode:
+          d.monthlyFeeSlipAutoMode === "OFF" || d.monthlyFeeSlipAutoMode === "FAST_2_DAY_30_31_1"
+            ? d.monthlyFeeSlipAutoMode
+            : "SAFE_4_DAY_30_31_1_2",
+        monthlySlipAppPushAtMidnight: d.monthlySlipAppPushAtMidnight !== false,
         autoWhatsappReceiptEnabled: d.autoWhatsappReceiptEnabled !== false,
         autoWhatsappAttendanceEnabled: d.autoWhatsappAttendanceEnabled !== false,
         autoLastChanceRemindersEnabled: d.autoLastChanceRemindersEnabled !== false,
@@ -4759,6 +5277,10 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     dynamicContext += `(Niyam: Agar koi pooche ki Sir kahan hain, busy hain, gaadi chala rahe hain, class me hain, ya Sir se baat karni hai, to upar diye gaye ABHI KA TIME aur STATUS/CHART ke hisab se vinamrata se exact samay/reason batao.)\n`;
   }
 
+  const openingInfo = getSchoolOpeningInfo();
+  if (openingInfo.formatted || openingInfo.note) {
+    dynamicContext += `\n[SCHOOL OPENING DATE & TIMING]: School Opening Date: ${openingInfo.formatted || openingInfo.rawDate}${openingInfo.note ? ` | Note: ${openingInfo.note}` : ""}. (Agar koi pooche ki school kab khulega, session kab shuru hoga, ya classes kab start hongi — to bilkul yahi opening date aur note batayein.)\n`;
+  }
   if (liveConfig.liveNotice) {
     dynamicContext += `\n[LIVE SCHOOL NOTICE]: ${liveConfig.liveNotice}\n`;
   }
@@ -5118,15 +5640,20 @@ async function generateContentWithRotation({ contents, systemInstruction, temper
   if (geminiClients.length === 0) {
     throw new Error("No Gemini API key configured");
   }
+  ensureGeminiStatsToday();
   const baseModels = Array.from(
     new Set([workingGeminiModel, GEMINI_MODEL, GEMINI_FALLBACK_MODEL, ...GEMINI_EXTRA_MODELS].filter(Boolean))
   );
   let lastErr = null;
   let sawModelNotFound = false;
-  const startIdx = geminiKeyCursor;
+  const startIdx = Math.min(geminiKeyCursor, geminiClients.length - 1);
   const safeMaxTokens = Math.max(1200, Number(maxOutputTokens || 1400));
 
   const tryCall = async (entry, idx, modelName) => {
+    entry.requestsToday = (entry.requestsToday || 0) + 1;
+    entry.lastUsedAt = new Date().toISOString();
+    entry.lastModel = modelName;
+
     const baseConfig = {
       systemInstruction,
       maxOutputTokens: safeMaxTokens,
@@ -5149,8 +5676,14 @@ async function generateContentWithRotation({ contents, systemInstruction, temper
         contents,
         config: withThinkingConfig,
       });
-      geminiKeyCursor = (idx + 1) % geminiClients.length;
+      // Sequential Sticky Mode: keep using this same key until its limit hits!
+      geminiKeyCursor = idx;
       workingGeminiModel = modelName;
+      entry.successToday = (entry.successToday || 0) + 1;
+      entry.cooldownUntil = 0;
+      entry.cooldownReason = "";
+      entry.lastError = "";
+      scheduleGeminiStatsPersist(2500);
       return res;
     } catch (firstErr) {
       const errMsg = String(firstErr?.message || firstErr);
@@ -5168,34 +5701,71 @@ async function generateContentWithRotation({ contents, systemInstruction, temper
         contents,
         config: fallbackConfig,
       });
-      geminiKeyCursor = (idx + 1) % geminiClients.length;
+      geminiKeyCursor = idx;
       workingGeminiModel = modelName;
+      entry.successToday = (entry.successToday || 0) + 1;
+      entry.cooldownUntil = 0;
+      entry.cooldownReason = "";
+      entry.lastError = "";
+      scheduleGeminiStatsPersist(2500);
       return res;
     }
   };
 
+  const getOrderedKeyIndices = () => {
+    const now = Date.now();
+    // Sequential Sticky order: start from current active sticky key, then next keys in order
+    const all = Array.from({ length: geminiClients.length }, (_, offset) => (startIdx + offset) % geminiClients.length);
+    const ready = all.filter((idx) => (geminiClients[idx].cooldownUntil || 0) <= now);
+    const cooling = all
+      .filter((idx) => (geminiClients[idx].cooldownUntil || 0) > now)
+      .sort((a, b) => (geminiClients[a].cooldownUntil || 0) - (geminiClients[b].cooldownUntil || 0));
+    return [...ready, ...cooling];
+  };
+
+  const markKeyFailure = (entry, idx, msg) => {
+    entry.lastError = String(msg || "").slice(0, 140);
+    if (/404|NOT_FOUND|no longer available|not found/i.test(msg)) {
+      sawModelNotFound = true;
+    } else if (/429|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg)) {
+      entry.rateLimitsToday = (entry.rateLimitsToday || 0) + 1;
+      const isDaily = /per.?day|daily|rpd|free_tier_requests|limit:\s*0/i.test(msg);
+      entry.cooldownUntil = Date.now() + (isDaily ? 6 * 60 * 60 * 1000 : 65 * 1000);
+      entry.cooldownReason = isDaily ? "DAILY_LIMIT" : "RATE_LIMIT";
+      // Advance sticky cursor to next key so remaining calls go straight to Key 2 -> Key 3 -> ...
+      if (geminiClients.length > 1 && geminiKeyCursor === idx) {
+        geminiKeyCursor = (idx + 1) % geminiClients.length;
+      }
+    } else if (/403|PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(msg)) {
+      entry.cooldownUntil = Date.now() + 10 * 60 * 1000;
+      entry.cooldownReason = "INVALID_KEY";
+      if (geminiClients.length > 1 && geminiKeyCursor === idx) {
+        geminiKeyCursor = (idx + 1) % geminiClients.length;
+      }
+    }
+    scheduleGeminiStatsPersist(1500);
+  };
+
   for (let mIdx = 0; mIdx < baseModels.length; mIdx += 1) {
     const modelName = baseModels[mIdx];
-    for (let kOffset = 0; kOffset < geminiClients.length; kOffset += 1) {
-      const idx = (startIdx + kOffset) % geminiClients.length;
+    const orderedIndices = getOrderedKeyIndices();
+    for (const idx of orderedIndices) {
       const entry = geminiClients[idx];
       try {
         return await tryCall(entry, idx, modelName);
       } catch (err) {
         lastErr = err;
         const msg = String(err?.message || err);
-        if (/404|NOT_FOUND|no longer available|not found/i.test(msg)) {
-          sawModelNotFound = true;
-        }
-        console.warn(`[Gemini Key ${entry.keyMask} | ${modelName}] error:`, msg.slice(0, 120));
+        markKeyFailure(entry, idx, msg);
+        console.warn(`[Gemini ${entry.label} (${entry.keyMask}) | ${modelName}] error:`, msg.slice(0, 120));
       }
     }
   }
 
   // If configured models gave 404 (deprecated for this API key), auto-discover active models from Google
   if (sawModelNotFound) {
-    for (let kOffset = 0; kOffset < geminiClients.length; kOffset += 1) {
-      const idx = (startIdx + kOffset) % geminiClients.length;
+    const orderedIndices = getOrderedKeyIndices();
+    for (const idx of orderedIndices) {
       const entry = geminiClients[idx];
       const liveModels = await discoverActiveModelsForKey(entry);
       for (const liveModel of liveModels) {
@@ -5204,7 +5774,9 @@ async function generateContentWithRotation({ contents, systemInstruction, temper
           return await tryCall(entry, idx, liveModel);
         } catch (err) {
           lastErr = err;
-          console.warn(`[Gemini Key ${entry.keyMask} | ${liveModel}] error:`, String(err?.message || err).slice(0, 120));
+          const msg = String(err?.message || err);
+          markKeyFailure(entry, idx, msg);
+          console.warn(`[Gemini ${entry.label} (${entry.keyMask}) | ${liveModel}] error:`, msg.slice(0, 120));
         }
       }
     }
@@ -5327,6 +5899,10 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
 
   if (/(bus|van|transport|gaadi|stop|route)/i.test(lower)) {
     return formatBusRoutesQueryReply(incomingText);
+  }
+
+  if (/(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|school\s*kab\s*chalu)/i.test(lower)) {
+    return formatSchoolOpeningReply();
   }
 
   if (/(notice|chhutti|chutti|holiday|band|khulega)/i.test(lower)) {
@@ -7457,6 +8033,13 @@ async function handleSirRoutineCommand({ slotId, incomingText, phone }) {
 
 // ── EXPRESS SERVER & QR DASHBOARD ─────────────────────────────────────────────
 const app = express();
+app.use((req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,x-bot-pin");
+  if (req.method === "OPTIONS") return res.status(204).end();
+  next();
+});
 app.use(express.json({ limit: "4mb" }));
 
 function checkPin(req, res) {
@@ -7484,13 +8067,15 @@ app.get("/", (_req, res) => {
       voiceCount: slotStates[id].voiceCount,
     };
   }
+  const geminiStatus = buildGeminiStatusPayload();
   res.json({
     ok: true,
     service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Vision OCR + Safe 24h Follow-Up)`,
-    version: "3.0.1",
+    version: "3.2.1",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
+    geminiStatus,
     model: workingGeminiModel || GEMINI_MODEL,
     fallbackModel: GEMINI_FALLBACK_MODEL,
     schoolId: SCHOOL_ID,
@@ -7560,14 +8145,22 @@ app.get("/api/followups", (req, res) => {
   res.json({ ok: true, followups: cachedFollowups });
 });
 
+app.get("/api/gemini-status", (req, res) => {
+  if (!checkPin(req, res)) return;
+  res.json({ ok: true, geminiStatus: buildGeminiStatusPayload() });
+});
+
 app.get("/api/debug", (req, res) => {
   if (!checkPin(req, res)) return;
+  const geminiStatus = buildGeminiStatusPayload();
   res.json({
     ok: true,
-    version: "3.0.1",
+    version: "3.2.1",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
+    geminiKeyMasks: geminiClients.map((c) => c.keyMask),
+    geminiStatus,
     workingModel: workingGeminiModel || GEMINI_MODEL,
     replyMode: liveConfig.replyMode,
     autoMenuOnHi: liveConfig.autoMenuOnHi,
@@ -8192,8 +8785,9 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v3.2.0] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length})`);
+  console.log(`[Bot v3.2.1] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
   await refreshSchoolConfigFromSupabase();
+  void flushGeminiStatsToSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
   setInterval(() => void runSafe24hFollowupWorker(), 5 * 60 * 1000);
   setTimeout(() => void runSafe24hFollowupWorker(), 30 * 1000);
@@ -8203,6 +8797,33 @@ app.listen(PORT, async () => {
   setTimeout(() => void sweepOrphanedOutboxStorageFiles(), 45 * 1000);
   setInterval(() => void runDailyFeeDiscountAndPromiseScheduler(), 15 * 60 * 1000);
   setTimeout(() => void runDailyFeeDiscountAndPromiseScheduler(), 60 * 1000);
+  setInterval(() => void runMonthlyAutoFeeSlipQueueGenerator(), 10 * 60 * 1000);
+  setTimeout(() => void runMonthlyAutoFeeSlipQueueGenerator(), 25 * 1000);
+
+  // Instant Supabase Realtime Directory & Config Sync (updates live bot in < 2s whenever students/fees/config change in App)
+  if (supabase && SCHOOL_ID) {
+    try {
+      supabase
+        .channel(`bot_live_sync_${SCHOOL_ID}`)
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "kv_documents", filter: `school_id=eq.${SCHOOL_ID}` },
+          (payload) => {
+            const p = String(payload?.new?.path || payload?.old?.path || "");
+            if (
+              p.includes("/whatsapp_bot_directory/") ||
+              p.includes("/whatsapp_bot_config/") ||
+              p.includes("/whatsapp_bot_paid/")
+            ) {
+              void refreshSchoolConfigFromSupabase();
+            } else if (p.includes("/whatsapp_bot_outbox/")) {
+              void refreshOutboxFromSupabase();
+            }
+          }
+        )
+        .subscribe();
+    } catch {}
+  }
 
   if (liveConfig.slots[1]?.enabled !== false) {
     void startWhatsAppSlot(1);
