@@ -16,7 +16,7 @@ Yeh ek lightweight standalone Node.js bot hai jo **Sirf Incoming Messages** ka j
 3. **Free Hosting (Render.com / Koyeb.com):**
    - Build Command: `npm install`
    - Start Command: `npm start`
-   - Environment Variables me `GEMINI_API_KEY`, `SCHOOL_ID`, `SUPABASE_URL`, aur `SUPABASE_ANON_KEY` daalein.
+   - Environment Variables me `GEMINI_API_KEY`, `SCHOOL_ID` (SCHOOL+ panel se copy karein), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (Supabase Settings → API → `service_role` secret key — Parent/Student/Fee data padhne ke liye zaroori), aur `SUPABASE_ANON_KEY` daalein.
 4. **QR Scan & 24x7 Ping:**
    - Deploy hone ke baad `https://your-bot-url.onrender.com/qr` kholein aur dono WhatsApp numbers ko **Linked Devices → Link a Device** se scan karein.
    - https://cron-job.org par free account banakar apne bot URL par har **10 minute** ka HTTP ping lagayein taaki free server 24x7 active rahe.

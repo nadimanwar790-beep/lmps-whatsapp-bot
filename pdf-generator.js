@@ -281,8 +281,11 @@ async function generateFeeDemandPdfBuffer(item, schoolVars = {}) {
 }
 
 async function generateFeeReceiptPdfBuffer(item, schoolVars = {}) {
+  const kidItems = Array.isArray(item.children?.[0]?.feeItems)
+    ? item.children[0].feeItems.filter((fi) => fi && Number(fi.amount || 0) > 0).slice(0, 6)
+    : [];
   const pageWidth = 420;
-  const pageHeight = 470;
+  const pageHeight = Math.max(470, 392 + Math.max(1, kidItems.length) * 20);
 
   const doc = new PDFDocument({
     size: [pageWidth, pageHeight],
@@ -293,6 +296,14 @@ async function generateFeeReceiptPdfBuffer(item, schoolVars = {}) {
   const schoolName = toPdfSafeText(item.schoolName || schoolVars.schoolName, "School Name");
   const schoolAddress = toPdfSafeText(item.schoolAddress || schoolVars.address, "");
   const schoolPhone = toPdfSafeText(item.schoolPhone || schoolVars.contact, "");
+  const isAdmissionReceipt =
+    item.receiptCategory === "admission" ||
+    /adm/i.test(String(item.receiptNo || "")) ||
+    /admission/i.test(String(item.receiptTitle || ""));
+  const bannerBadgeTitle = toPdfSafeText(
+    item.receiptTitle,
+    isAdmissionReceipt ? "OFFICIAL ADMISSION FEE RECEIPT" : "OFFICIAL FEE PAYMENT RECEIPT"
+  );
 
   // Header Banner (Emerald Green)
   doc.rect(0, 0, pageWidth, 82).fill("#065f46");
@@ -308,9 +319,9 @@ async function generateFeeReceiptPdfBuffer(item, schoolVars = {}) {
       { width: pageWidth - 44, align: "center" }
     );
   }
-  doc.roundedRect(110, 54, pageWidth - 220, 18, 4).fill("#a7f3d0");
-  doc.fillColor("#064e3b").font("Helvetica-Bold").fontSize(9).text("OFFICIAL FEE PAYMENT RECEIPT", 110, 59, {
-    width: pageWidth - 220,
+  doc.roundedRect(78, 54, pageWidth - 156, 18, 4).fill("#a7f3d0");
+  doc.fillColor("#064e3b").font("Helvetica-Bold").fontSize(9).text(bannerBadgeTitle, 78, 59, {
+    width: pageWidth - 156,
     align: "center",
   });
 
@@ -318,9 +329,15 @@ async function generateFeeReceiptPdfBuffer(item, schoolVars = {}) {
   doc.roundedRect(22, y, pageWidth - 44, 38, 6).fill("#f8fafc").stroke("#cbd5e1");
   doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(9);
   doc.text(`Receipt No: ${toPdfSafeText(item.receiptNo, "RCP-OFFICIAL")}`, 32, y + 8);
-  doc.text(`Date: ${formatPdfDate(item.createdAt)}`, pageWidth - 150, y + 8, { width: 120, align: "right" });
+  doc.text(`Date: ${formatPdfDate(item.paidDate || item.createdAt)}`, pageWidth - 150, y + 8, { width: 120, align: "right" });
   doc.fillColor("#475569").font("Helvetica").fontSize(8.5);
-  doc.text(`Fee Month: ${toPdfSafeText(item.monthLabel || item.month || "-")}`, 32, y + 23);
+  doc.text(
+    isAdmissionReceipt
+      ? `Fee Type: ${toPdfSafeText(item.monthLabel || "Admission Fee")}`
+      : `Fee Month: ${toPdfSafeText(item.monthLabel || item.month || "-")}`,
+    32,
+    y + 23
+  );
   doc.text(`Mode: ${toPdfSafeText(item.paymentMode, "Verified Payment")}`, pageWidth - 170, y + 23, {
     width: 140,
     align: "right",
@@ -344,7 +361,6 @@ async function generateFeeReceiptPdfBuffer(item, schoolVars = {}) {
   y += 70;
 
   // Particulars Table
-  const kidItems = Array.isArray(item.children?.[0]?.feeItems) ? item.children[0].feeItems : [];
   doc.rect(22, y, pageWidth - 44, 20).fill("#0f172a");
   doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(8.5);
   doc.text("Payment Description", 30, y + 6);
@@ -352,16 +368,18 @@ async function generateFeeReceiptPdfBuffer(item, schoolVars = {}) {
   y += 20;
 
   if (kidItems.length > 0) {
-    kidItems.slice(0, 5).forEach((fi, idx) => {
+    kidItems.forEach((fi, idx) => {
       doc.rect(22, y, pageWidth - 44, 20).fill(idx % 2 === 0 ? "#ffffff" : "#f8fafc").stroke("#e2e8f0");
-      doc.fillColor("#1e293b").font("Helvetica").fontSize(8.5).text(toPdfSafeText(fi.label || fi.name || "School Fee"), 30, y + 6);
+      doc.fillColor("#1e293b").font("Helvetica").fontSize(8.5).text(toPdfSafeText(fi.label || fi.name || "School Fee"), 30, y + 6, { width: 250 });
       doc.font("Helvetica-Bold").text(formatRs(fi.amount), pageWidth - 120, y + 6, { width: 90, align: "right" });
       y += 20;
     });
   } else {
     doc.rect(22, y, pageWidth - 44, 22).fill("#ffffff").stroke("#e2e8f0");
     doc.fillColor("#1e293b").font("Helvetica").fontSize(8.5).text(
-      `School Fee Payment (${toPdfSafeText(item.monthLabel || item.month || "Monthly")})`,
+      isAdmissionReceipt
+        ? `Admission Fee Payment (${toPdfSafeText(item.monthLabel || "Admission Fee")})`
+        : `School Fee Payment (${toPdfSafeText(item.monthLabel || item.month || "Monthly")})`,
       30,
       y + 7
     );
@@ -400,8 +418,199 @@ async function generateFeeReceiptPdfBuffer(item, schoolVars = {}) {
   return bufPromise;
 }
 
+async function generateStudentDocumentPdfBuffer(docType, student = {}, parentInfo = {}, schoolVars = {}) {
+  const kind = String(docType || "id_card").toLowerCase();
+  const schoolName = toPdfSafeText(schoolVars.schoolName, "School Name");
+  const schoolAddress = toPdfSafeText(schoolVars.address, "");
+  const schoolPhone = toPdfSafeText(schoolVars.contact, "");
+  const portalUrl = toPdfSafeText(schoolVars.portalUrl || "", "");
+
+  const stuName = toPdfSafeText(student.name, "Student");
+  const cls = toPdfSafeText(student.className, "-");
+  const sec = toPdfSafeText(student.section, "");
+  const classFull = sec ? `${cls} - ${sec}` : cls;
+  const roll = toPdfSafeText(student.rollNo, "-");
+  const admNo = toPdfSafeText(student.admissionNo, "-");
+  const father = toPdfSafeText(student.fatherName || parentInfo.parentName, "Parent / Guardian");
+  const mother = toPdfSafeText(student.motherName, "-");
+  const dob = toPdfSafeText(student.dob, "-");
+  const address = toPdfSafeText(student.address, "-");
+  const phone10 = toPdfSafeText(parentInfo.phone10, "-");
+  const blood = toPdfSafeText(student.bloodGroup, "-");
+  const busInfo = toPdfSafeText(student.busInfo, "Self / Not Opted");
+  const issuedDate = formatPdfDate(new Date().toISOString());
+
+  if (kind === "id_card") {
+    const pageWidth = 360;
+    const pageHeight = 470;
+    const doc = new PDFDocument({ size: [pageWidth, pageHeight], margins: { top: 16, bottom: 16, left: 20, right: 20 } });
+    const bufPromise = collectPdfBuffer(doc);
+
+    doc.rect(0, 0, pageWidth, 80).fill("#1e3a8a");
+    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(13).text(schoolName, 18, 14, { width: pageWidth - 36, align: "center" });
+    if (schoolAddress || schoolPhone) {
+      doc.font("Helvetica").fontSize(8).fillColor("#dbeafe").text([schoolAddress, schoolPhone ? `Ph: ${schoolPhone}` : ""].filter(Boolean).join(" | "), 18, 33, { width: pageWidth - 36, align: "center" });
+    }
+    doc.roundedRect(95, 52, pageWidth - 190, 18, 4).fill("#fbbf24");
+    doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(8.5).text("STUDENT IDENTITY CARD", 95, 57, { width: pageWidth - 190, align: "center" });
+
+    let y = 96;
+    doc.roundedRect(20, y, pageWidth - 40, 56, 6).fill("#eff6ff").stroke("#bfdbfe");
+    doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(13).text(stuName, 28, y + 10, { width: pageWidth - 56, align: "center" });
+    doc.fillColor("#1e3a8a").font("Helvetica-Bold").fontSize(9.5).text(`Class: ${classFull}   |   Roll No: ${roll}`, 28, y + 32, { width: pageWidth - 56, align: "center" });
+    y += 68;
+
+    const rows = [
+      ["Admission / Reg No", admNo],
+      ["Father's Name", father],
+      ["Mother's Name", mother],
+      ["Date of Birth", dob],
+      ["Registered Mobile", phone10 !== "-" ? `+91 ${phone10}` : "-"],
+      ["Blood Group", blood],
+      ["Bus / Route", busInfo],
+      ["Address", address],
+      ["Issued Date", issuedDate],
+    ];
+    rows.forEach(([label, val], idx) => {
+      doc.rect(20, y, pageWidth - 40, 24).fill(idx % 2 === 0 ? "#ffffff" : "#f8fafc").stroke("#e2e8f0");
+      doc.fillColor("#475569").font("Helvetica-Bold").fontSize(8).text(label, 28, y + 7, { width: 115 });
+      doc.fillColor("#0f172a").font("Helvetica").fontSize(8.5).text(val, 146, y + 7, { width: pageWidth - 174, lineBreak: false });
+      y += 24;
+    });
+
+    doc.fillColor("#64748b").font("Helvetica").fontSize(7.5).text("Official Digital Student ID Card (SCHOOL+ Verified)", 20, pageHeight - 28, { width: pageWidth - 40, align: "center" });
+    return bufPromise;
+  }
+
+  if (kind === "marksheet") {
+    const examList = Array.isArray(student.allExamResults) && student.allExamResults.length > 0
+      ? student.allExamResults.slice(0, 8)
+      : student.latestExamResult
+      ? [student.latestExamResult]
+      : ["No exam marks synced yet. Please check SCHOOL+ App or School Office."];
+    const pageWidth = 440;
+    const pageHeight = Math.max(460, 320 + examList.length * 28);
+    const doc = new PDFDocument({ size: [pageWidth, pageHeight], margins: { top: 18, bottom: 18, left: 22, right: 22 } });
+    const bufPromise = collectPdfBuffer(doc);
+
+    doc.rect(0, 0, pageWidth, 82).fill("#312e81");
+    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(14).text(schoolName, 22, 16, { width: pageWidth - 44, align: "center" });
+    if (schoolAddress || schoolPhone) {
+      doc.font("Helvetica").fontSize(8.5).fillColor("#e0e7ff").text([schoolAddress, schoolPhone ? `Ph: ${schoolPhone}` : ""].filter(Boolean).join(" | "), 22, 36, { width: pageWidth - 44, align: "center" });
+    }
+    doc.roundedRect(90, 54, pageWidth - 180, 18, 4).fill("#fde68a");
+    doc.fillColor("#1e1b4b").font("Helvetica-Bold").fontSize(9).text("EXAM PROGRESS REPORT / MARKSHEET", 90, 59, { width: pageWidth - 180, align: "center" });
+
+    let y = 96;
+    doc.roundedRect(22, y, pageWidth - 44, 58, 6).fill("#f8fafc").stroke("#cbd5e1");
+    doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(11).text(stuName, 32, y + 8);
+    doc.fillColor("#334155").font("Helvetica").fontSize(8.5);
+    doc.text(`Class: ${classFull}   |   Roll No: ${roll}   |   Adm No: ${admNo}`, 32, y + 25);
+    doc.text(`Father: ${father}   |   Class Teacher: ${toPdfSafeText(student.classTeacherName, "-")}`, 32, y + 40);
+    y += 70;
+
+    doc.rect(22, y, pageWidth - 44, 22).fill("#1e293b");
+    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(8.5).text("Exam Results & Marks Summary", 30, y + 7);
+    y += 22;
+
+    examList.forEach((line, idx) => {
+      doc.rect(22, y, pageWidth - 44, 26).fill(idx % 2 === 0 ? "#ffffff" : "#f8fafc").stroke("#e2e8f0");
+      doc.fillColor("#0f172a").font("Helvetica").fontSize(8.5).text(toPdfSafeText(line), 30, y + 8, { width: pageWidth - 60 });
+      y += 26;
+    });
+
+    doc.fillColor("#64748b").font("Helvetica").fontSize(7.5).text(`Generated: ${issuedDate} | Official Digital Marksheet Summary (SCHOOL+)`, 22, pageHeight - 28, { width: pageWidth - 44, align: "center" });
+    return bufPromise;
+  }
+
+  if (kind === "admit_card") {
+    const pageWidth = 440;
+    const pageHeight = 470;
+    const doc = new PDFDocument({ size: [pageWidth, pageHeight], margins: { top: 18, bottom: 18, left: 22, right: 22 } });
+    const bufPromise = collectPdfBuffer(doc);
+
+    doc.rect(0, 0, pageWidth, 82).fill("#0f766e");
+    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(14).text(schoolName, 22, 16, { width: pageWidth - 44, align: "center" });
+    if (schoolAddress || schoolPhone) {
+      doc.font("Helvetica").fontSize(8.5).fillColor("#ccfbf1").text([schoolAddress, schoolPhone ? `Ph: ${schoolPhone}` : ""].filter(Boolean).join(" | "), 22, 36, { width: pageWidth - 44, align: "center" });
+    }
+    doc.roundedRect(95, 54, pageWidth - 190, 18, 4).fill("#fef08a");
+    doc.fillColor("#134e4a").font("Helvetica-Bold").fontSize(9).text("EXAMINATION ADMIT CARD", 95, 59, { width: pageWidth - 190, align: "center" });
+
+    let y = 98;
+    doc.roundedRect(22, y, pageWidth - 44, 78, 6).fill("#ffffff").stroke("#cbd5e1");
+    doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(11).text(stuName, 32, y + 10);
+    doc.fillColor("#334155").font("Helvetica").fontSize(8.5);
+    doc.text(`Class: ${classFull}   |   Roll No: ${roll}`, 32, y + 28);
+    doc.text(`Admission No: ${admNo}   |   DOB: ${dob}`, 32, y + 43);
+    doc.text(`Father's Name: ${father}`, 32, y + 58);
+    y += 92;
+
+    doc.roundedRect(22, y, pageWidth - 44, 110, 6).fill("#f0fdfa").stroke("#99f6e4");
+    doc.fillColor("#115e59").font("Helvetica-Bold").fontSize(9.5).text("Exam Schedule / Details:", 32, y + 10);
+    doc.fillColor("#0f172a").font("Helvetica").fontSize(8.5).text(
+      toPdfSafeText(student.upcomingExamSchedule, "Upcoming exam timetable will be updated by School Office. Please carry this Admit Card and School ID on exam days."),
+      32,
+      y + 28,
+      { width: pageWidth - 64 }
+    );
+    y += 126;
+
+    doc.fillColor("#475569").font("Helvetica").fontSize(8).text("Instructions: 1. Reach exam hall 15 minutes before reporting time. 2. Clear any pending fee dues prior to exam.", 22, y, { width: pageWidth - 44 });
+    doc.fillColor("#64748b").font("Helvetica").fontSize(7.5).text(`Issued: ${issuedDate} | Official Digital Admit Card${portalUrl ? ` | ${portalUrl}` : ""}`, 22, pageHeight - 28, { width: pageWidth - 44, align: "center" });
+    return bufPromise;
+  }
+
+  // Default: BONAFIDE / STUDY CERTIFICATE
+  const pageWidth = 460;
+  const pageHeight = 440;
+  const doc = new PDFDocument({ size: [pageWidth, pageHeight], margins: { top: 20, bottom: 20, left: 26, right: 26 } });
+  const bufPromise = collectPdfBuffer(doc);
+
+  doc.rect(0, 0, pageWidth, 84).fill("#1e293b");
+  doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(14).text(schoolName, 24, 16, { width: pageWidth - 48, align: "center" });
+  if (schoolAddress || schoolPhone) {
+    doc.font("Helvetica").fontSize(8.5).fillColor("#cbd5e1").text([schoolAddress, schoolPhone ? `Ph: ${schoolPhone}` : ""].filter(Boolean).join(" | "), 24, 36, { width: pageWidth - 48, align: "center" });
+  }
+  doc.roundedRect(100, 56, pageWidth - 200, 18, 4).fill("#e2e8f0");
+  doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(9).text("BONAFIDE / STUDY CERTIFICATE", 100, 61, { width: pageWidth - 200, align: "center" });
+
+  let y = 104;
+  doc.fillColor("#334155").font("Helvetica-Bold").fontSize(9).text(`Ref / Adm No: ${admNo}`, 26, y);
+  doc.text(`Date: ${issuedDate}`, pageWidth - 160, y, { width: 134, align: "right" });
+  y += 28;
+
+  doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(11).text("TO WHOMSOEVER IT MAY CONCERN", 26, y, { width: pageWidth - 52, align: "center" });
+  y += 26;
+
+  doc.roundedRect(26, y, pageWidth - 52, 130, 6).fill("#f8fafc").stroke("#cbd5e1");
+  doc.fillColor("#1e293b").font("Helvetica").fontSize(10).text(
+    `This is to certify that ${stuName}, son/daughter of Mr. ${father} and Mrs. ${mother}, bearing Admission No. ${admNo}${roll !== "-" ? ` (Roll No. ${roll})` : ""}, is a bonafide regular student of Class ${classFull} at ${schoolName}.`,
+    38,
+    y + 16,
+    { width: pageWidth - 76, lineGap: 4 }
+  );
+  doc.fontSize(9).fillColor("#334155").text(
+    `Date of Birth (as per school records): ${dob}\nResidential Address: ${address}`,
+    38,
+    y + 84,
+    { width: pageWidth - 76, lineGap: 4 }
+  );
+  y += 155;
+
+  doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(9).text("Principal / Authorized Signatory", pageWidth - 210, y, { width: 184, align: "right" });
+  doc.fillColor("#64748b").font("Helvetica").fontSize(7.5).text(
+    "Verified from Official SCHOOL+ Student Directory. For physical stamped copy, please visit School Office.",
+    26,
+    pageHeight - 30,
+    { width: pageWidth - 52, align: "center" }
+  );
+  return bufPromise;
+}
+
 module.exports = {
   generateFeeDemandPdfBuffer,
   generateFeeReceiptPdfBuffer,
+  generateStudentDocumentPdfBuffer,
   toPdfSafeText,
 };
