@@ -10,6 +10,7 @@ const {
   generateFeeDemandPdfBuffer,
   generateFeeReceiptPdfBuffer,
   generateStudentDocumentPdfBuffer,
+  generateWelcomeLetterPdfBuffer,
 } = require("./pdf-generator");
 // Dynamic ESM loader for Baileys v7+ inside CommonJS
 let _baileysMod = null;
@@ -471,17 +472,18 @@ let liveConfig = {
   replyLanguageMode: "BILINGUAL_PAIRED",
   sirLiveStatus: { mode: "AUTO", customText: "", untilMs: 0 },
   portalUrl: "https://lmps27.vercel.app",
+  appDownloadUrl: "",
   schoolName: "Life Maker Public School",
   schoolAddress: "Affour, Nagra, Saran",
   schoolContact: "9525400122, 9835763641",
   ignorePhones: [],
   staffPhones: [],
   slots: {
-    1: { enabled: true, label: String(process.env.SLOT1_LABEL || "Number 1 (Nadim Sir • Light Backup)"), phone: "8227070298" },
-    2: { enabled: true, label: String(process.env.SLOT2_LABEL || "Number 2 (Ehsan Sir • Light Backup)"), phone: "9525400122" },
-    3: { enabled: true, label: String(process.env.SLOT3_LABEL || "Number 3 (School SIM • Main)"), phone: "9835763641" },
-    4: { enabled: process.env.SLOT4_ENABLED === "true", label: String(process.env.SLOT4_LABEL || "Number 4 (Reply-Only)") },
-    5: { enabled: process.env.SLOT5_ENABLED === "true", label: String(process.env.SLOT5_LABEL || "Number 5 (Reply-Only)") },
+    1: { enabled: true, label: String(process.env.SLOT1_LABEL || "Number 1 (Nadim Sir)"), ownerName: "Nadim Sir", phone: "8227070298", hasAdminPower: true },
+    2: { enabled: true, label: String(process.env.SLOT2_LABEL || "Number 2 (Ehsan Sir)"), ownerName: "Ehsan Sir", phone: "9525400122", hasAdminPower: true },
+    3: { enabled: true, label: String(process.env.SLOT3_LABEL || "Number 3 (Shahid Sir)"), ownerName: "Shahid Sir", phone: "9835763641", hasAdminPower: true },
+    4: { enabled: true, label: String(process.env.SLOT4_LABEL || "Number 4 (Admin)"), ownerName: "Admin", phone: "", hasAdminPower: true },
+    5: { enabled: process.env.SLOT5_ENABLED === "true", label: String(process.env.SLOT5_LABEL || "Number 5 (Extra Teacher)"), ownerName: "", phone: "", hasAdminPower: false },
   },
 };
 
@@ -943,9 +945,46 @@ function getIgnoreSet() {
   return new Set(raw.map(normalizePhone10).filter((p) => p.length === 10));
 }
 
+function getSlotOwnerName(slotId = 1) {
+  const id = Number(slotId) || 1;
+  const cfgSlot = liveConfig.slots?.[id];
+  const explicit = String(cfgSlot?.ownerName || "").trim();
+  if (explicit) return explicit;
+  const label = String(cfgSlot?.label || "").trim();
+  const paren = label.match(/\(([^)]+)\)/);
+  const parsedFromLabel = paren?.[1]?.split(/[•|]/)[0]?.trim() || "";
+  if (parsedFromLabel && !/^reply-only/i.test(parsedFromLabel) && !/^school/i.test(parsedFromLabel) && !/^extra/i.test(parsedFromLabel)) {
+    return parsedFromLabel;
+  }
+  const connectedProfileName = String(slotStates?.[id]?.connectedName || "").trim();
+  if (connectedProfileName) return connectedProfileName;
+  if (id === 1) return "Nadim Sir";
+  if (id === 2) return "Ehsan Sir";
+  if (id === 3) return "Shahid Sir";
+  if (id === 4) return "Admin";
+  return "School Staff";
+}
+
+function slotHasAdminPower(slotId = 1) {
+  const id = Number(slotId) || 1;
+  const cfgSlot = liveConfig.slots?.[id];
+  if (cfgSlot && typeof cfgSlot.hasAdminPower === "boolean") {
+    return cfgSlot.hasAdminPower;
+  }
+  return id >= 1 && id <= 4;
+}
+
 function getStaffSet() {
   const raw = Array.isArray(liveConfig.staffPhones) ? liveConfig.staffPhones : [];
-  return new Set(raw.map(normalizePhone10).filter((p) => p.length === 10));
+  const set = new Set(raw.map(normalizePhone10).filter((p) => p.length === 10));
+  for (const id of ALL_SLOT_IDS) {
+    if (!slotHasAdminPower(id)) continue;
+    const cfgPhone = normalizePhone10(liveConfig.slots?.[id]?.phone || "");
+    const livePhone = normalizePhone10(slotStates?.[id]?.connectedPhone || "");
+    if (cfgPhone.length === 10) set.add(cfgPhone);
+    if (livePhone.length === 10) set.add(livePhone);
+  }
+  return set;
 }
 
 function getSchoolInfoVars() {
@@ -953,13 +992,87 @@ function getSchoolInfoVars() {
     schoolName: syncedSchoolMeta.name || liveConfig.schoolName || "Life Maker Public School",
     address: syncedSchoolMeta.address || liveConfig.schoolAddress || "Affour, Nagra, Saran",
     contact: syncedSchoolMeta.phone || liveConfig.schoolContact || "9525400122, 9835763641",
+    email: String(syncedSchoolMeta.email || "").trim(),
+    tagline: String(syncedSchoolMeta.tagline || "").trim(),
     logoUrl: String(syncedSchoolMeta.logoUrl || liveConfig.schoolLogoUrl || "").trim(),
     affiliation: String(syncedSchoolMeta.affiliation || liveConfig.schoolAffiliation || "").trim(),
     principalName: String(syncedSchoolMeta.principalName || liveConfig.principalName || "Principal").trim(),
     principalSignatureUrl: String(syncedSchoolMeta.principalSignatureUrl || liveConfig.principalSignatureUrl || "").trim(),
+    directorName: String(syncedSchoolMeta.directorName || "Director").trim(),
+    directorSignatureUrl: String(syncedSchoolMeta.directorSignatureUrl || "").trim(),
+    managerName: String(syncedSchoolMeta.managerName || "Manager").trim(),
+    managerSignatureUrl: String(syncedSchoolMeta.managerSignatureUrl || "").trim(),
+    accountantName: String(syncedSchoolMeta.accountantName || "Accounts Officer").trim(),
+    accountantSignatureUrl: String(syncedSchoolMeta.accountantSignatureUrl || "").trim(),
+    examControllerName: String(syncedSchoolMeta.examControllerName || "Exam Controller").trim(),
+    examControllerSignatureUrl: String(syncedSchoolMeta.examControllerSignatureUrl || "").trim(),
+    signatureRouting: syncedSchoolMeta.signatureRouting || null,
+    strictPublishGate: syncedSchoolMeta.strictPublishGate !== false,
+    discountSlabs: Array.isArray(syncedSchoolMeta.discountSlabs) ? syncedSchoolMeta.discountSlabs : null,
     portalUrl: liveConfig.portalUrl || "https://lmps27.vercel.app",
+    appDownloadUrl: String(liveConfig.appDownloadUrl || liveConfig.portalUrl || "https://lmps27.vercel.app").trim(),
     locationUrl: String(liveConfig.schoolLocationUrl || "").trim(),
   };
+}
+
+function getPublishedAdmitConfigForStudent(kid) {
+  if (!kid) return null;
+  const timetables = Array.isArray(syncedExamTimetables) ? syncedExamTimetables : [];
+  const kClassId = String(kid.classId || "").trim().toLowerCase();
+  const kClassName = normalizeClassToken(kid.className || "");
+  const matched = timetables.find((t) => {
+    if (!t || t.published !== true) return false;
+    const hasRows = (Array.isArray(t.timetable) && t.timetable.length > 0) || (Array.isArray(t.subjects) && t.subjects.length > 0);
+    if (!hasRows) return false;
+    const tId = String(t.classId || "").trim().toLowerCase();
+    const tName = normalizeClassToken(t.className || "");
+    return (kClassId && tId && kClassId === tId) || (kClassName && tName && kClassName === tName);
+  });
+  if (matched) return matched;
+  if (kid.admitCardPublished === true && kid.upcomingExamSchedule) {
+    return {
+      examName: kid.admitCardExamName || "Examination",
+      className: kid.className || "",
+      published: true,
+      timetable: [],
+      subjects: [kid.upcomingExamSchedule],
+    };
+  }
+  return null;
+}
+
+function isMarksheetPublishedForStudent(kid) {
+  if (!kid) return false;
+  if (kid.marksheetPublished === false) return false;
+  const hasMarks =
+    (Array.isArray(kid.structuredExamResults) && kid.structuredExamResults.length > 0) ||
+    (Array.isArray(kid.allExamResults) && kid.allExamResults.length > 0) ||
+    Boolean(kid.latestExamResult);
+  if (!hasMarks) return false;
+  if (kid.marksheetPublished === true) return true;
+  return syncedSchoolMeta?.strictPublishGate === false;
+}
+
+function isParentOrStudentAppLoggedIn(parentMatch, phone10 = "", studentId = "") {
+  if (parentMatch) {
+    if (parentMatch.hasNstaAppLoggedIn === true) return true;
+    if (Array.isArray(parentMatch.students) && parentMatch.students.some((s) => s?.nstaAppLoggedIn === true)) {
+      return true;
+    }
+  }
+  const p10 = normalizePhone10(phone10);
+  if (p10 && parentDirectory?.[p10]) {
+    const dirEntry = parentDirectory[p10];
+    if (dirEntry.hasNstaAppLoggedIn === true) return true;
+    if (Array.isArray(dirEntry.students) && dirEntry.students.some((s) => s?.nstaAppLoggedIn === true)) {
+      return true;
+    }
+  }
+  if (studentId && Array.isArray(studentSearchIndex)) {
+    const hit = studentSearchIndex.find((x) => x?.student?.id === studentId);
+    if (hit?.student?.nstaAppLoggedIn === true) return true;
+  }
+  return false;
 }
 
 // ── SAFE 24-HOUR AUTO FOLLOW-UP ENGINE (ANTI-BAN BAILEYS GUARDED) ────────────
@@ -2235,10 +2348,12 @@ function buildOutboxWhatsAppCaption(item, schoolVars) {
   const greet = getIstGreeting();
   const sName = item.schoolName || schoolVars.schoolName;
   const upiId = item.upiId || syncedSchoolUpiInfo?.upiId || "";
-  const portalUrl = schoolVars.portalUrl || "https://lmps27.vercel.app";
-  const nstaLine = item.includeNstaPrompt
-    ? `\n\n📱 _NSTA School App download karein (turant voice notification aur fee slip ke liye): ${portalUrl}_`
-    : "";
+  const portalUrl = schoolVars.appDownloadUrl || schoolVars.portalUrl || "https://lmps27.vercel.app";
+  const alreadyLoggedInApp = isParentOrStudentAppLoggedIn(null, item.phone10, item.studentId);
+  const nstaLine =
+    item.includeNstaPrompt && !alreadyLoggedInApp
+      ? `\n\n📱 _NSTA School App download karein (turant voice notification aur fee slip ke liye): ${portalUrl}_`
+      : "";
 
   if (item.kind === "FEE_RECEIPT_PDF") {
     const rem = Math.max(0, Number(item.balanceDue || 0));
@@ -2507,9 +2622,13 @@ async function runOutboxDripWorker() {
       const bodyText = String(freshItem.messageText || "").trim();
       sentMsg = await slot.sock.sendMessage(targetJid, { text: bodyText });
     } else if (freshItem.kind === "FEE_RECEIPT_PDF") {
+      const receiptItem = {
+        ...freshItem,
+        discountSlabs: freshItem.discountSlabs || schoolVars.discountSlabs,
+      };
       const pdfBuf =
         (await downloadOutboxPdfFromStorage(freshItem)) ||
-        (await generateFeeReceiptPdfBuffer(freshItem, schoolVars));
+        (await generateFeeReceiptPdfBuffer(receiptItem, schoolVars));
       if (!isValidPdfBuffer(pdfBuf)) {
         throw new Error(`Generated Fee Receipt PDF is invalid or blank (${pdfBuf?.length || 0} bytes)`);
       }
@@ -2525,9 +2644,13 @@ async function runOutboxDripWorker() {
         caption,
       });
     } else {
+      const demandItem = {
+        ...freshItem,
+        discountSlabs: freshItem.discountSlabs || schoolVars.discountSlabs,
+      };
       const pdfBuf =
         (await downloadOutboxPdfFromStorage(freshItem)) ||
-        (await generateFeeDemandPdfBuffer(freshItem, schoolVars));
+        (await generateFeeDemandPdfBuffer(demandItem, schoolVars));
       if (!isValidPdfBuffer(pdfBuf)) {
         throw new Error(`Generated Fee Demand PDF is invalid or blank (${pdfBuf?.length || 0} bytes)`);
       }
@@ -3031,20 +3154,33 @@ async function runMonthlyAutoFeeSlipQueueGenerator({ manual = false } = {}) {
           schoolAddress: schoolVars.address,
           schoolPhone: schoolVars.contact,
           dueDate: "10 तारीख तक",
+          discountSlabs: schoolVars.discountSlabs || undefined,
+          lastPaidAmount: unpaidKids[0].lastPaidAmount || 0,
+          lastPaidDate: unpaidKids[0].lastPaidDate || "",
+          lastDueAmount: unpaidKids[0].lastDueAmount || 0,
+          lastDueDate: unpaidKids[0].lastDueDate || "",
+          feeItems: !isFamily && Array.isArray(unpaidKids[0].unpaidFeeItems) ? unpaidKids[0].unpaidFeeItems : undefined,
           isSiblingDiscountAccount: unpaidKids.some((k) => Boolean(k.isSiblingDiscountAccount)),
           children: unpaidKids.map((k) => ({
             studentId: k.id,
             studentName: k.name,
             className: k.className || "",
             rollNo: k.rollNo || "",
+            admissionNo: k.admissionNo || "",
             month: k.feeMonth || cycleMonthKey,
             monthLabel,
             monthlyAmount: Number(k.monthlyAmount || 0),
             oldArrears: Number(k.oldArrears || 0),
             balanceDue: Number(k.pendingDueAmount || 0),
+            lastPaidAmount: Number(k.lastPaidAmount || 0),
+            lastPaidDate: k.lastPaidDate || "",
+            lastDueAmount: Number(k.lastDueAmount || 0),
+            lastDueDate: k.lastDueDate || "",
+            feeItems: Array.isArray(k.unpaidFeeItems) ? k.unpaidFeeItems : undefined,
             isSiblingDiscountAccount: Boolean(k.isSiblingDiscountAccount),
             siblingDiscountSummary: k.siblingDiscountSummary || undefined,
           })),
+          includeNstaPrompt: !isParentOrStudentAppLoggedIn(entry, phone10, unpaidKids[0]?.id),
           createdAt: nowIso,
           updatedAt: nowIso,
         });
@@ -3783,7 +3919,9 @@ function searchStudentsForStaff({ query = "", classHint = "" } = {}) {
     recentLectures: entry.student.recentLectures || [],
     latestExamResult: entry.student.latestExamResult || "",
     allExamResults: entry.student.allExamResults || [],
+    marksheetPublished: isMarksheetPublishedForStudent(entry.student),
     upcomingExamSchedule: entry.student.upcomingExamSchedule || "",
+    admitCardPublished: Boolean(getPublishedAdmitConfigForStudent(entry.student)),
     recentLeaves: entry.student.recentLeaves || [],
     classTeacherName: entry.student.classTeacherName || "",
     subjectTeachers: entry.student.subjectTeachers || [],
@@ -4246,10 +4384,14 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
   const wantsTimetable = /(timetable|time\s*table|period|routine|subject\s*kaun)/i.test(lower);
   const wantsTeachers = /(teacher|class\s*teacher|madam|kaun\s*padhata|kaun\s*padhati)/i.test(lower);
   const wantsResultOrBus = /(result|marks|exam|test|marksheet|bus|van|driver|route)/i.test(lower);
-  const wantsOpeningQuestion = /(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|school\s*kab\s*chalu)/i.test(lower);
-  const wantsNoticeOrHoliday = /(notice|holiday|chhutti\s*hai|band|khulega|calendar)/i.test(lower);
+  const wantsAppDownload = /(?:(?:\bschool\+?\s*app|\bnsta\s*app|\bapk\b|play\s*store)|(?:app\s*(?:ka\s*)?link|download\s*(?:the\s*)?app|app\s*download|install\s*app|app\s*(?:bhej|bhejo|chahiye|de\s*do|dijiye|link)))/i.test(
+    lower
+  );
   if (wantsOpeningQuestion && !wantsFee && !wantsAttendance) {
     return formatSchoolOpeningReply();
+  }
+  if (wantsAppDownload && !wantsFee && !wantsProfile) {
+    return formatAppLinkReply();
   }
   const wantsFullCard =
     wantsProfile ||
@@ -4280,9 +4422,12 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
             ? `\n• 📌 *Baki Mahine:* ${s.pendingMonths.join(" | ")}`
             : "";
         const examText =
-          Array.isArray(s.allExamResults) && s.allExamResults.length > 0
+          isMarksheetPublishedForStudent(s) && Array.isArray(s.allExamResults) && s.allExamResults.length > 0
             ? s.allExamResults.slice(0, 2).join(" ; ")
-            : s.latestExamResult || "";
+            : isMarksheetPublishedForStudent(s)
+            ? s.latestExamResult || ""
+            : "";
+        const admitCfg = getPublishedAdmitConfigForStudent(s);
         const lectureLine =
           Array.isArray(s.recentLectures) && s.recentLectures.length > 0
             ? `\n• 📖 *Class Lecture:* ${s.recentLectures[0]}`
@@ -4308,7 +4453,7 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
           `\n• 📚 *Homework:* ${s.latestHomework || "Aaj koi homework nahi"}` +
           lectureLine +
           (examText ? `\n• 🏆 *Exam Result:* ${examText}` : "") +
-          (s.upcomingExamSchedule ? `\n• 🗓️ *Exam Schedule:* ${s.upcomingExamSchedule}` : "") +
+          (admitCfg && s.upcomingExamSchedule ? `\n• 🗓️ *Admit Card / Exam Schedule:* ${s.upcomingExamSchedule}` : "") +
           leaveLine +
           (s.classTeacherName ? `\n• 👩‍🏫 *Class Teacher:* ${s.classTeacherName}` : "") +
           (s.busInfo ? `\n• 🚌 *Bus:* ${s.busInfo}` : "")
@@ -5286,44 +5431,57 @@ function scheduleChatStatePersist() {
   }, 2500);
 }
 
-function buildFirstTimeIntroText(isRegisteredParent, parentMatch) {
+function buildFirstTimeWelcomeCaption(isRegisteredParent, parentMatch, slotId = 1) {
+  const ownerName = getSlotOwnerName(slotId);
+  return (
+    `📢 *IMPORTANT ANNOUNCEMENT – 1 JANUARY 2027*\n\n` +
+    `From *1 January 2027*, *NSTA AI* is officially available on this WhatsApp account!\n` +
+    `Whenever *${ownerName}* is unavailable, I will assist you instantly. You can get all school-related information and services directly through this WhatsApp chat.\n\n` +
+    `📄 _Please open the attached Welcome Letter PDF (English & Hindi) for full details._`
+  );
+}
+
+function buildFirstTimeIntroText(isRegisteredParent, parentMatch, slotId = 1) {
   const info = getSchoolInfoVars();
   const greet = getIstGreeting();
-  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
+  const ownerName = getSlotOwnerName(slotId);
   const parentSuffix =
     isRegisteredParent && parentMatch?.parentName
       ? ` ${parentMatch.parentName} Ji!`
       : `!`;
-  const appUrl = info.portalUrl || "https://lmps27.vercel.app";
+  const appUrl = info.appDownloadUrl || info.portalUrl || "https://lmps27.vercel.app";
+  const skipAppDownloadPromo =
+    Boolean(isRegisteredParent) && isParentOrStudentAppLoggedIn(parentMatch);
 
-  if (mode === "BILINGUAL_PAIRED") {
-    return (
-      `${greet}${parentSuffix} 🙏\n` +
-      `I am *NSTA AI*, developed by *Nadim Sir* for *${info.schoolName}*.\n` +
-      `मैं *एन.एस.टी.ए. ए.आई.* हूँ, जिसे *नदीम सर* द्वारा *${info.schoolName}* के लिए बनाया गया है।\n\n` +
-      `You can get all school updates directly from me:\n` +
-      `आप मुझसे विद्यालय की सभी जानकारियाँ सीधे प्राप्त कर सकते हैं:\n\n` +
-      `• *New Admission, Monthly Fee & Fee Reminders*\n` +
-      `नया प्रवेश, मासिक शुल्क और शुल्क की सूचना\n\n` +
-      `• *Instant Fee Slip & Paid Fee Receipt after payment*\n` +
-      `शुल्क जमा करने के बाद तुरंत शुल्क पर्ची और भुगतान रसीद\n\n` +
-      `• *Exam Result, Marksheet, Attendance, Homework & Bus Routes*\n` +
-      `परीक्षा परिणाम, अंकपत्र, उपस्थिति, गृहकार्य और बस मार्ग\n\n` +
-      `📱 *Trouble reading messages?* Download the *School+* app (${appUrl}) — NSTA AI reads messages aloud there! Create your account and add your child by scanning the *Student Digital ID Card QR code*.\n` +
-      `*संदेश पढ़ने में दिक्कत हो रही है?* *स्कूल+* ऐप डाउनलोड करें — वहाँ हमारा स्मार्ट सहायक संदेश पढ़कर सुनाता है! अपना खाता बनाएँ और छात्र के डिजिटल पहचान पत्र का क्यूआर कोड स्कैन करके बच्चे को जोड़ें।`
-    );
-  }
-  if (mode === "BILINGUAL_INLINE") {
-    return (
-      `${greet}${parentSuffix} 🙏 मैं *NSTA AI* हूँ, जिसे *Nadim Sir* द्वारा *${info.schoolName}* के लिए बनाया गया है।\n` +
-      `• मुझसे *Admission, Monthly Fee, Fee Slip, Paid Receipt, Fee Reminder, Result/Marksheet, Attendance, Homework और Bus Route* की जानकारी पाएं।\n` +
-      `• 📱 *पढ़ने में दिक्कत हो रही है?* *School+* ऐप (${appUrl}) डाउनलोड करें — वहाँ NSTA AI संदेश पढ़कर सुनाता है! खाता बनाएं और *Student Digital ID Card QR* से बच्चे को जोड़ें।`
-    );
-  }
+  const appBlock = skipAppDownloadPromo
+    ? ""
+    : `\n\n📱 *Download the School+ App:*\n${appUrl}\n\n` +
+      `🔊 *Message Reading Facility*\n` +
+      `Having trouble reading messages? *NSTA AI* can read messages aloud in the *School+* App!\n` +
+      `Create your account and link your child by scanning the QR code on their *Student Digital ID Card*.`;
+
   return (
-    `${greet}${parentSuffix} 🙏 Main *NSTA AI* hoon, jise *Nadim Sir* ne *${info.schoolName}* ke liye banaya hai.\n` +
-    `• Aap mujhse *Admission, Monthly Fee, Fee Slip, Paid Receipt, Fee Reminder, Result/Marksheet, Attendance, Homework aur Bus Route* ki poori jankari le sakte hain.\n` +
-    `• 📱 *Padhne me dikkat ho to School+ App (${appUrl}) download karein* — wahan NSTA AI message padh kar bhi sunata hai! Account banayein aur Student Digital ID Card ke QR code se bachche ko add karein.`
+    `🏫 *WELCOME LETTER FROM ${String(info.schoolName || "LIFE MAKER PUBLIC SCHOOL").toUpperCase()}*\n\n` +
+    `🙏 *${greet}${parentSuffix}* Welcome to *${info.schoolName}*!\n` +
+    `I am *NSTA AI*, the official smart WhatsApp assistant of *${info.schoolName}* *(Desk: ${ownerName})*.\n\n` +
+    `📢 *IMPORTANT ANNOUNCEMENT – 1 JANUARY 2027*\n` +
+    `From *1 January 2027*, *NSTA AI* is officially available on this WhatsApp account!\n` +
+    `Whenever *${ownerName}* is unavailable, I will assist you instantly. You can get all school-related information and services directly through this WhatsApp chat.\n\n` +
+    `🎓 *What can I help you with?*\n` +
+    `• New Admissions & Admission Enquiries\n` +
+    `• Monthly Fees & Automatic Fee Reminders\n` +
+    `• Instant Fee Slips & Payment Receipts (PDF)\n` +
+    `• Admit Cards & Student ID Cards (PDF)\n` +
+    `• Marksheet & Examination Results\n` +
+    `• Student Attendance & Homework Updates\n` +
+    `• School Bus Routes & Related Information` +
+    `${appBlock}\n\n` +
+    `👨‍🏫 *Want to talk directly to ${ownerName}?*\n` +
+    `Simply type *"Sir se baat"* or *"Stop AI"*.\n` +
+    `I will pause AI replies in this chat for 24 hours so you can communicate directly with *${ownerName}*.\n` +
+    `To activate AI again anytime, simply send *#on*.\n\n` +
+    `Thank you for being a part of *${info.schoolName}*! ❤️\n` +
+    `✨ _Powered by NSTA AI | School+ Ecosystem_`
   );
 }
 
@@ -5476,7 +5634,9 @@ function buildExamTimetablesLines() {
   if (!Array.isArray(syncedExamTimetables) || syncedExamTimetables.length === 0) {
     return "";
   }
-  return syncedExamTimetables
+  const publishedOnly = syncedExamTimetables.filter((t) => t && t.published === true);
+  if (publishedOnly.length === 0) return "";
+  return publishedOnly
     .slice(0, 4)
     .map(
       (t) =>
@@ -5657,6 +5817,21 @@ function formatBusRoutesQueryReply(queryText = "") {
   );
 }
 
+function formatAppLinkReply() {
+  const info = getSchoolInfoVars();
+  const appUrl = info.appDownloadUrl || info.portalUrl || "https://lmps27.vercel.app";
+  const hasSeparatePortal =
+    info.appDownloadUrl && info.portalUrl && info.appDownloadUrl !== info.portalUrl;
+  return (
+    `${getIstGreeting()}! 🙏 *${info.schoolName} — School+ App Link*\n\n` +
+    `📲 *Download / Open School+ App:*\n${appUrl}\n` +
+    (hasSeparatePortal ? `🌐 *Online Portal:* ${info.portalUrl}\n` : "") +
+    `\n• *Setup kaise karein:* App kholkar account banayein aur *Student Digital ID Card QR Code* scan karke apne bachche ko add karein.\n` +
+    `• *Special Feature:* Yahan *NSTA AI* aapko message padh kar (voice me) bhi sunata hai, aur sabhi Fee Slips, Receipts, Attendance & Homework turant milte hain.\n\n` +
+    `_Main Menu ke liye *0* bhejein._`
+  );
+}
+
 function formatAddressContactReply() {
   const info = getSchoolInfoVars();
   return (
@@ -5665,8 +5840,11 @@ function formatAddressContactReply() {
     (info.locationUrl ? `• Google Map Location: ${info.locationUrl}\n` : "") +
     `• Admin: *Nadim Sir* | Principal: Shahid Khan Sir | Director: Md. Ehsan Sir\n` +
     `• Office Mobile: *${info.contact}*\n` +
-    `• Online Portal: ${info.portalUrl}\n\n` +
-    `_Main Menu ke liye *0* bhejein._`
+    `• Online Portal: ${info.portalUrl}\n` +
+    (info.appDownloadUrl && info.appDownloadUrl !== info.portalUrl
+      ? `• School+ App Link: ${info.appDownloadUrl}\n`
+      : "") +
+    `\n_Main Menu ke liye *0* bhejein._`
   );
 }
 
@@ -5765,13 +5943,19 @@ function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatc
       const resultLines = students
         .map(
           (s) => {
-            const exams = Array.isArray(s.allExamResults) && s.allExamResults.length > 0
+            const isPubMarks = isMarksheetPublishedForStudent(s);
+            const admitCfg = getPublishedAdmitConfigForStudent(s);
+            const exams = isPubMarks && Array.isArray(s.allExamResults) && s.allExamResults.length > 0
               ? s.allExamResults.map((e) => `    - ${e}`).join("\n")
-              : `    - ${s.latestExamResult || "Abhi koi exam marks darj nahi hain"}`;
+              : isPubMarks && s.latestExamResult
+              ? `    - ${s.latestExamResult}`
+              : "    - ⏳ Abhi Marksheet / Exam Result publish nahi kiya gaya hai";
             return (
               `• *${s.name}* (${s.className}):` +
               `\n  🏆 *Exam Marks:*\n${exams}` +
-              (s.upcomingExamSchedule ? `\n  🗓️ *Upcoming Exam:* ${s.upcomingExamSchedule}` : "") +
+              (admitCfg && s.upcomingExamSchedule
+                ? `\n  🗓️ *Published Admit Card / Exam Schedule:* ${s.upcomingExamSchedule}`
+                : "\n  🪪 *Admit Card:* ⏳ Abhi publish nahi kiya gaya hai") +
               (s.classTeacherName ? `\n  👩‍🏫 *Class Teacher:* ${s.classTeacherName}` : "") +
               (s.busInfo ? `\n  🚌 *Transport:* ${s.busInfo}` : "")
             );
@@ -5780,10 +5964,9 @@ function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatc
         .join("\n\n");
       const ttLines = buildExamTimetablesLines();
       return (
-        `📝 *Exam Result, Timetable & Transport Info:*\n${resultLines}` +
-        (ttLines ? `\n\n📅 *Upcoming Exam Timetable:*\n${ttLines}` : "") +
-        `\n\n_(Gate Pass OTP / Admit Card PDF ke liye: ${info.portalUrl})_\n` +
-        `_Main Menu ke liye *0* bhejein._`
+        `📝 *Exam Result, Admit Card & Transport Info:*\n${resultLines}` +
+        (ttLines ? `\n\n📅 *Published Exam Timetable:*\n${ttLines}` : "") +
+        `\n\n_(Published Marksheet / Admit Card PDF ke liye *Marksheet PDF* ya *Admit Card* likh kar bhejein | Menu: *0*)_`
       );
     }
 
@@ -5965,7 +6148,7 @@ async function refreshSchoolConfigFromSupabase() {
       const nextSlots = {};
       for (const id of ALL_SLOT_IDS) {
         const key = String(id);
-        const defaultEnabled = id <= 3;
+        const defaultEnabled = id <= 4;
         const incomingSlot = d.slots?.[key];
         nextSlots[id] = {
           enabled:
@@ -5973,7 +6156,12 @@ async function refreshSchoolConfigFromSupabase() {
               ? incomingSlot.enabled
               : (liveConfig.slots[id]?.enabled ?? defaultEnabled),
           label: String(incomingSlot?.label || liveConfig.slots[id]?.label || `Number ${id}`),
+          ownerName: String(incomingSlot?.ownerName ?? liveConfig.slots[id]?.ownerName ?? "").trim(),
           phone: normalizePhone10(incomingSlot?.phone || liveConfig.slots[id]?.phone || ""),
+          hasAdminPower:
+            incomingSlot && typeof incomingSlot.hasAdminPower === "boolean"
+              ? incomingSlot.hasAdminPower
+              : (liveConfig.slots[id]?.hasAdminPower ?? id <= 4),
         };
       }
 
@@ -6056,6 +6244,7 @@ async function refreshSchoolConfigFromSupabase() {
             }
           : liveConfig.sirLiveStatus,
         portalUrl: String(d.portalUrl || "https://lmps27.vercel.app").trim(),
+        appDownloadUrl: String(d.appDownloadUrl || "").trim(),
         ignorePhones: Array.isArray(d.ignorePhones) ? d.ignorePhones : [],
         staffPhones: Array.isArray(d.staffPhones) ? d.staffPhones : [],
         slots: nextSlots,
@@ -6334,7 +6523,8 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     dynamicContext += `\n[LIVE SCHOOL NOTICE]: ${liveConfig.liveNotice}\n`;
   }
   const schoolLocation = String(liveConfig.schoolLocationUrl || "").trim();
-  dynamicContext += `\n[SCHOOL ADDRESS & GOOGLE MAP LOCATION]: Address: ${getSchoolInfoVars().address}${schoolLocation ? ` | Google Map Link: ${schoolLocation}` : ""}. (Agar koi school location/map link maange to turant address aur map link dein.)\n`;
+  const schoolInfo = getSchoolInfoVars();
+  dynamicContext += `\n[SCHOOL ADDRESS, MAP & SCHOOL+ APP DOWNLOAD LINK]: Address: ${schoolInfo.address}${schoolLocation ? ` | Google Map Link: ${schoolLocation}` : ""} | School+ App Download Link: ${schoolInfo.appDownloadUrl} | Online Portal: ${schoolInfo.portalUrl}. (Agar koi School+ App link, APK, download ya location/map link maange to turant exact App Link / address aur map link dein. Agar koi AI ko rokne ya Sir se seedhi baat karne ka tareeka pooche, to batayein ki *"Sir se baat"* ya *"Stop AI"* likhne par AI 24 ghante pause ho jata hai aur *#on* likhne par turant wapas chalu ho jata hai.)\n`;
   const recentFollowupSent = hasRecentSentFollowup(chatKey, senderPhone10);
   if (recentFollowupSent) {
     dynamicContext += `\n[24-HOUR FOLLOW-UP CONTEXT]: Humne is user ko kal ke school enquiry ke baad ek friendly follow-up message bheja tha jisme poochha gaya tha ki (1) kya unhone Sir/Office se baat ki, (2) kya unhe School Google Map Location chahiye, aur (3) koi dikkat/sawal hai kya. Agar user ab jawab de (jaise "Nahi gaye", "Time nahi mila", "Location chahiye", "Baat ho gayi", ya koi pareshani bataye), to sahanubhuti se jawab dein, location link dein, aur madad ke liye pesh karein.\n`;
@@ -6414,12 +6604,15 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     dynamicContext += `\n[SYNCED BUS ROUTES]: ${busText}\n`;
   }
 
-  if (Array.isArray(syncedExamTimetables) && syncedExamTimetables.length > 0) {
-    const ttText = syncedExamTimetables
+  const publishedTimetables = Array.isArray(syncedExamTimetables)
+    ? syncedExamTimetables.filter((t) => t && t.published === true)
+    : [];
+  if (publishedTimetables.length > 0) {
+    const ttText = publishedTimetables
       .slice(0, 5)
       .map((t) => `${t.examName} (${t.className}, ${t.examStartDate} to ${t.examEndDate}): ${(t.subjects || []).join("; ")}`)
       .join(" | ");
-    dynamicContext += `\n[UPCOMING EXAM TIMETABLES]: ${ttText}\n`;
+    dynamicContext += `\n[PUBLISHED ADMIT CARD & EXAM TIMETABLES]: ${ttText}\n`;
   }
 
   const earlyBirdText =
@@ -6442,9 +6635,13 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
         const recJoined = Array.isArray(s.recentReceipts) && s.recentReceipts.length > 0
           ? s.recentReceipts.join(" ; ")
           : s.latestReceiptInfo || "";
-        const examsJoined = Array.isArray(s.allExamResults) && s.allExamResults.length > 0
-          ? s.allExamResults.join(" ; ")
-          : s.latestExamResult || "";
+        const marksPub = isMarksheetPublishedForStudent(s);
+        const admitPub = Boolean(getPublishedAdmitConfigForStudent(s));
+        const examsJoined = marksPub
+          ? (Array.isArray(s.allExamResults) && s.allExamResults.length > 0
+              ? s.allExamResults.join(" ; ")
+              : s.latestExamResult || "")
+          : "NOT_PUBLISHED_YET";
         const pendingMJoined = Array.isArray(s.pendingMonths) && s.pendingMonths.length > 0
           ? ` (${s.pendingMonths.join(", ")})`
           : "";
@@ -6481,17 +6678,18 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
           `${s.latestAdmissionReceipt ? ` | AdmissionReceipt: #${s.latestAdmissionReceipt.receiptNo} ₹${s.latestAdmissionReceipt.amount}` : ""}` +
           `${hwJoined ? ` | Homework: ${hwJoined}` : ""}` +
           lecturesJoined +
-          `${examsJoined ? ` | Exam Results: ${examsJoined}` : ""}` +
-          `${s.upcomingExamSchedule ? ` | ExamSchedule: ${s.upcomingExamSchedule}` : ""}` +
+          ` | MarksheetStatus: ${marksPub ? `PUBLISHED (${examsJoined})` : "NOT_PUBLISHED_YET"}` +
+          ` | AdmitCardStatus: ${admitPub ? `PUBLISHED (${s.upcomingExamSchedule || "Ready"})` : "NOT_PUBLISHED_YET"}` +
           leavesJoined +
           `${s.classTeacherName ? ` | ClassTeacher: ${s.classTeacherName}` : ""}` +
           `${s.busInfo ? ` | Bus: ${s.busInfo}` : ""}`
         );
       })
       .join("\n  ");
+    const parentHasApp = isParentOrStudentAppLoggedIn(parentMatch);
     dynamicContext += `\n[VERIFIED REGISTERED PARENT DETECTED]:\nParent Name: ${
       parentMatch.parentName || "Guardian"
-    }\nEnrolled Children Live Data (100% Synced from SCHOOL+ App):\n  ${kidsSummary}\n(Note: Upar diya gaya saara live data parent ko seedha message me padh kar batao — fee slip par 100% shulk dikhta hai; normal students ko 10 tarikh tak jama karne par 5% discount milta hai, jabki Sibling Discount Account walon ko discount sirf 5 tarikh tak milta hai aur uske baad 100% fee lagti hai. Agar parent PDF slip ya Admission/Fee Receipt maange to [[ACTION_JSON:{"type":"SEND_PDF"}]] bhejo.)\n`;
+    }${parentHasApp ? `\nSchool+ App Status: ALREADY_LOGGED_IN (Inke student ID par School+ App pehle se login hai — jab tak parent khud app link na maange, "App download karein / account banayein" mat bhejna!)` : ""}\nEnrolled Children Live Data (100% Synced from SCHOOL+ App):\n  ${kidsSummary}\n(STRICT PUBLISH RULE: Agar kisi bachche ka AdmitCardStatus = NOT_PUBLISHED_YET ho ya MarksheetStatus = NOT_PUBLISHED_YET ho, to jab parent Admit Card ya Marksheet maange to saaf aur vinamrata se batao ki abhi school dwara publish nahi kiya gaya hai — publish hone par yahin PDF milega. Sirf PUBLISHED document par hi SEND_PDF bhejo.)\n`;
   } else if (senderPhone10 && getStaffSet().has(senderPhone10) && liveConfig.enableStaffAssistant !== false) {
     dynamicContext += `\n[VERIFIED SCHOOL ADMIN / STAFF MEMBER]:\nAap Admin/Staff se baat kar rahe hain. Staff kisi bhi student (jaise "Aarav", "Rohan Class 3"), class attendance, fee collection, ya school records ke baare me poochhe to \`search_school_app_data\` tool se turant ASLI record nikal kar poora jawab dein.\n`;
   } else {
@@ -6635,7 +6833,9 @@ function executeSchoolSearchTool({
       ? tts.filter((t) => normalizeClassToken(t.className) === clsTok || String(t.className || "").toLowerCase().includes(clsTok))
       : tts.slice(0, 10);
     result.weeklyTimetables = filteredTt;
-    result.examTimetables = Array.isArray(syncedExamTimetables) ? syncedExamTimetables.slice(0, 8) : [];
+    result.examTimetables = Array.isArray(syncedExamTimetables)
+      ? syncedExamTimetables.filter((t) => t && t.published === true).slice(0, 8)
+      : [];
   }
 
   if (category === "teachers" || category === "all") {
@@ -6931,6 +7131,11 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
   // Teachers / Class Teacher
   if (/(teacher|class\s*teacher|madam|faculty|staff\s*list)/i.test(lower)) {
     return formatTeachersReply(incomingText);
+  }
+
+  // School+ App Download Link
+  if (/(?:(?:\bschool\+?\s*app|\bnsta\s*app|\bapk\b|play\s*store)|(?:app\s*(?:ka\s*)?link|download\s*(?:the\s*)?app|app\s*download|install\s*app|app\s*(?:bhej|bhejo|chahiye|de\s*do|dijiye|link)))/i.test(lower)) {
+    return formatAppLinkReply();
   }
 
   // Address / Google Map / Office Contact
@@ -7340,7 +7545,7 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
     .map((h) => `${h.role === "user" ? "User" : "Assistant"}: ${h.text}`)
     .join("\n");
 
-  const hybridDataRule = `\n[1-CALL HYBRID MODE RULE]: Zaroori school data upar pehle se diya hua hai — koshish karo ki 1 hi jawab me seedha poora answer de do. Agar verified parent koi bhi student document / PDF maange (Admission Receipt, Fee Receipt, Fee Demand Slip, ID Card, Marksheet, Bonafide Certificate, Admit Card, ya All Documents), to sirf 1 chhoti confirmation line likh kar aakhir me [[ACTION_JSON:{"type":"SEND_PDF","docType":"ADMISSION_RECEIPT"|"FEE_RECEIPT"|"FEE_DEMAND"|"ID_CARD"|"MARKSHEET"|"BONAFIDE"|"ADMIT_CARD"|"ALL_DOCS"}]] laga do (Bot turant official PDF bhej dega). Agar poora Timetable / Bus Routes / Holidays / Teachers / All-Class Fee Chart / Student Card dikhana ho to chhote intro ke baad [[ACTION_JSON:{"type":"APP_DATA","dataType":"TIMETABLE"|"BUS"|"HOLIDAYS"|"TEACHERS"|"FEE_CHART"|"ADDRESS"|"STUDENT_CARD"|"STUDENT_FEE","className":"optional class","query":"optional keyword"}]] laga sakte ho taaki App 100% sahi chart format karke bhej de.`;
+  const hybridDataRule = `\n[1-CALL HYBRID MODE RULE]: Zaroori school data upar pehle se diya hua hai — koshish karo ki 1 hi jawab me seedha poora answer de do. Agar verified parent koi bhi student document / PDF maange (Admission Receipt, Fee Receipt, Fee Demand Slip, ID Card, Marksheet, Bonafide Certificate, Admit Card, ya All Documents), to sirf 1 chhoti confirmation line likh kar aakhir me [[ACTION_JSON:{"type":"SEND_PDF","docType":"ADMISSION_RECEIPT"|"FEE_RECEIPT"|"FEE_DEMAND"|"ID_CARD"|"MARKSHEET"|"BONAFIDE"|"ADMIT_CARD"|"ALL_DOCS"}]] laga do (Bot turant official PDF bhej dega; agar parent ka Admit Card ya Marksheet abhi PUBLISHED na ho to SEND_PDF mat lagao aur saaf bol do ki abhi publish nahi kiya gaya hai). Agar poora Timetable / Bus Routes / Holidays / Teachers / All-Class Fee Chart / Student Card dikhana ho to chhote intro ke baad [[ACTION_JSON:{"type":"APP_DATA","dataType":"TIMETABLE"|"BUS"|"HOLIDAYS"|"TEACHERS"|"FEE_CHART"|"ADDRESS"|"STUDENT_CARD"|"STUDENT_FEE","className":"optional class","query":"optional keyword"}]] laga sakte ho taaki App 100% sahi chart format karke bhej de.`;
 
   const personalRule = !isWhitelistedStaff
     ? `\n[PERSONAL MESSAGE AUTO-PAUSE RULE]: Agar user ka naya message school, admission, fees, slip, student, attendance, homework, result, bus, timing, teacher, leave/chhutti (bimar/shadi/gaav), ya pichhli school baatcheet se BILKUL ALAG koi saaf-suthra personal/private/dost/family baat hai (jaise "kahan ho bhai", "kal milte hain", "ghar aa jao", "personal paisa/udhar", "party/personal kaam"), to vinamrata se likho:\n"Yeh personal message lag raha hai 🙏 *NSTA AI* is chat me 24 ghante ke liye pause kar diya gaya hai — Sir free hote hi khud aapko reply karenge."\nAur jawab ke bilkul aakhir me ek line chhodkar sirf ye tag lagao: [[ACTION_JSON:{"type":"PERSONAL_PAUSE","summary":"1 line summary"}]]\n(DHYAN RAHE: Kisi bhi student ka naam, class, mobile number, fee, admission, leave message, YA ajeeb/galat spelling/samajh me na aane wale random shabdon (jaise "asdfg", "xyz", adhura/bematlab text) par PERSONAL_PAUSE KABHI mat lagana! Agar message bilkul samajh me na aaye ya galat meaning ho, to bina AI pause kiye pyaar se likho: "Kripya apna sawal thoda saaf likhein — jaise Admission, Fee, Attendance, Bus ya Sir se baat — ya Main Menu dekhne ke liye *0* bhejein.")`
@@ -8596,6 +8801,26 @@ async function startWhatsAppSlot(slotId) {
 
           const pausedUntil = humanPausedUntil.get(chatKey) || 0;
           if (Date.now() < pausedUntil) {
+            const resumeCmdMatch = /^(#on|\/on|#resume|#bot|start\s*ai|resume\s*ai|ai\s*on|ai\s*chalu)$/i.test(
+              String(incomingText || "").trim()
+            );
+            if (resumeCmdMatch) {
+              humanPausedUntil.delete(chatKey);
+              scheduleChatStatePersist();
+              recordDebugEvent(slotId, "RESUMED_BY_USER_ON", { phone: senderPhone10 || "" });
+              const resumeReply =
+                `✅ *NSTA AI* is chat me wapas chalu ho gaya hai!\n` +
+                `Ab aap apna sawal poochh sakte hain ya Main Menu ke liye *0* bhejein.`;
+              try {
+                const target = String(chatJid).endsWith("@lid") && senderPhone10 ? `91${senderPhone10}@s.whatsapp.net` : chatJid;
+                const sentMsg = await sock.sendMessage(target, { text: appendAiSignature(resumeReply) });
+                if (sentMsg?.key?.id) {
+                  botSentMessageIds.add(sentMsg.key.id);
+                  setTimeout(() => botSentMessageIds.delete(sentMsg.key.id), 5 * 60 * 1000);
+                }
+              } catch {}
+              continue;
+            }
             recordDebugEvent(slotId, "IGNORED_HUMAN_PAUSED", { phone: senderPhone10 || "" });
             if (incomingText && senderPhone10) {
               const hasKnownSchoolContext =
@@ -8656,7 +8881,8 @@ async function startWhatsAppSlot(slotId) {
             : "VISITOR";
 
           const sendAndTrack = async (replyText) => {
-            const finalOutgoingText = appendAiSignature(replyText);
+            const hasCustomFooter = /Powered by NSTA AI/i.test(String(replyText || ""));
+            const finalOutgoingText = hasCustomFooter ? String(replyText || "").trim() : appendAiSignature(replyText);
             if (!finalOutgoingText) return;
             const targetTargets = replyJid !== chatJid ? [replyJid, chatJid] : [chatJid];
             let sentMsg = null;
@@ -8699,6 +8925,81 @@ async function startWhatsAppSlot(slotId) {
               incomingText: incomingText || "[Media/Voice School Enquiry]",
             });
             recordDebugEvent(slotId, "REPLIED_OK", { senderType, replyMode: liveConfig.replyMode });
+          };
+
+          const sendWelcomePdfAndTrack = async (prefix = "") => {
+            try {
+              const info = getSchoolInfoVars();
+              const ownerName = getSlotOwnerName(slotId);
+              const skipAppDownloadPromo =
+                Boolean(isRegisteredParent) && isParentOrStudentAppLoggedIn(parentMatch);
+              const pdfBuf = await generateWelcomeLetterPdfBuffer({
+                slotId,
+                ownerName,
+                schoolVars: info,
+                parentMatch,
+                isRegisteredParent,
+                skipAppDownloadPromo,
+              });
+              if (!isValidPdfBuffer(pdfBuf)) {
+                throw new Error("Invalid welcome letter PDF buffer");
+              }
+              const caption = `${prefix || ""}${buildFirstTimeWelcomeCaption(
+                isRegisteredParent,
+                parentMatch,
+                slotId
+              )}`.trim();
+              const schoolSlug = String(info.schoolName || "LIFE_MAKER_PUBLIC_SCHOOL")
+                .replace(/[^a-zA-Z0-9]+/g, "_")
+                .replace(/^_+|_+$/g, "")
+                .slice(0, 32);
+              const targetTargets = replyJid !== chatJid ? [replyJid, chatJid] : [chatJid];
+              let sentDoc = null;
+              let sendErr = null;
+              for (const target of targetTargets) {
+                try {
+                  try {
+                    await sock.sendPresenceUpdate("composing", target);
+                  } catch {}
+                  await new Promise((r) => setTimeout(r, 500));
+                  try {
+                    await sock.sendPresenceUpdate("paused", target);
+                  } catch {}
+                  sentDoc = await sock.sendMessage(target, {
+                    document: pdfBuf,
+                    mimetype: "application/pdf",
+                    fileName: `Welcome_Letter_2027_${schoolSlug}.pdf`,
+                    caption,
+                  });
+                  if (sentDoc) break;
+                } catch (err) {
+                  sendErr = err;
+                  console.warn(`[Slot ${slotId}] Welcome PDF send failed for ${target}:`, err?.message || err);
+                }
+              }
+              if (!sentDoc) throw sendErr || new Error("Welcome PDF send failed");
+              if (sentDoc?.key?.id) {
+                botSentMessageIds.add(sentDoc.key.id);
+                setTimeout(() => botSentMessageIds.delete(sentDoc.key.id), 5 * 60 * 1000);
+              }
+              lastBotReplyAt.set(chatKey, Date.now());
+              st.repliedCount += 1;
+              recordInboundForSafe24hFollowup({
+                slotId,
+                chatKey,
+                chatJid: replyJid || chatJid,
+                phone10: senderPhone10,
+                senderName: parentMatch?.parentName || senderName,
+                senderType,
+                incomingText: incomingText || "[Welcome Greeting]",
+              });
+              recordDebugEvent(slotId, "REPLIED_OK", { senderType, replyMode: liveConfig.replyMode, welcomePdf: true });
+              return;
+            } catch (err) {
+              console.warn(`[Slot ${slotId}] Welcome PDF fallback to text:`, err?.message || err);
+              const introMsg = buildFirstTimeIntroText(isRegisteredParent, parentMatch, slotId);
+              await sendAndTrack((prefix || "") + introMsg);
+            }
           };
 
           // Helper to send PDF Demand Slip, Official Receipts, or Student Documents (ID Card, Marksheet, Bonafide, Admit Card)
@@ -8757,6 +9058,24 @@ async function startWhatsAppSlot(slotId) {
             const paidRec = paidKid?.latestPaidReceipt || null;
 
             const sendStudentCertOrCardPdf = async (kid, docKind, prefixForMsg = "") => {
+              let enrichedKid = kid;
+              if (docKind === "admit_card") {
+                const pubAdmit = getPublishedAdmitConfigForStudent(kid);
+                if (!pubAdmit) {
+                  console.log(`[Bot] Blocked unpublished Admit Card PDF request for ${kid?.name || "student"}`);
+                  return false;
+                }
+                enrichedKid = {
+                  ...kid,
+                  admitCardExamName: pubAdmit.examName || kid.admitCardExamName || "Examination",
+                  admitCenterName: pubAdmit.centerName || "",
+                  admitScheduleRows: Array.isArray(pubAdmit.timetable) ? pubAdmit.timetable : [],
+                };
+              }
+              if (docKind === "marksheet" && !isMarksheetPublishedForStudent(kid)) {
+                console.log(`[Bot] Blocked unpublished Marksheet PDF request for ${kid?.name || "student"}`);
+                return false;
+              }
               const docLabels = {
                 id_card: { title: "Student ID Card", file: "Student_ID_Card", tag: "ID_CARD_PDF" },
                 marksheet: { title: "Exam Progress Report / Marksheet", file: "Marksheet", tag: "MARKSHEET_PDF" },
@@ -8765,7 +9084,7 @@ async function startWhatsAppSlot(slotId) {
               };
               const meta = docLabels[docKind] || docLabels.id_card;
               const officialRes = await tryFetchOfficialAppDocumentPdf({
-                kid,
+                kid: enrichedKid,
                 docType: docKind,
                 phone10: activePhone10 || "",
               });
@@ -8773,7 +9092,7 @@ async function startWhatsAppSlot(slotId) {
                 officialRes?.pdfBuf ||
                 (await generateStudentDocumentPdfBuffer(
                   docKind,
-                  kid,
+                  enrichedKid,
                   { parentName: activeParent.parentName || kid.fatherName, phone10: activePhone10 || "" },
                   schoolVars
                 ));
@@ -8833,6 +9152,13 @@ async function startWhatsAppSlot(slotId) {
                 receiptTitle: isAdm ? "OFFICIAL ADMISSION FEE RECEIPT" : "OFFICIAL FEE PAYMENT RECEIPT",
                 paidDate: rec.paidDate || "",
                 paymentMode: rec.paymentMode || "Verified Payment",
+                collectedByRole: rec.collectedByRole || "",
+                collectedByName: rec.collectedByName || "",
+                lastPaidAmount: Number(kid.lastPaidAmount || rec.amount || 0),
+                lastPaidDate: kid.lastPaidDate || rec.paidDate || "",
+                lastDueAmount: Number(kid.lastDueAmount || 0),
+                lastDueDate: kid.lastDueDate || "",
+                discountSlabs: schoolVars.discountSlabs || undefined,
                 children: [
                   {
                     studentId: kid.id,
@@ -8888,7 +9214,61 @@ async function startWhatsAppSlot(slotId) {
               return true;
             };
 
-            if (preferType === "id_card" || preferType === "marksheet" || preferType === "bonafide" || preferType === "admit_card") {
+            if (preferType === "admit_card") {
+              const eligible = kidsList.slice(0, 3).filter((k) => Boolean(getPublishedAdmitConfigForStudent(k)));
+              if (eligible.length === 0) {
+                const holdReply =
+                  `${captionPrefix}⏳ *${schoolVars.schoolName} — Exam Admit Card*\n\n` +
+                  `Abhi Exam Admit Card school dwara *publish nahi kiya gaya hai*। Jab school Exam Dates set karke Admit Card publish kar dega, tab aapko yahin se turant official Admit Card PDF mil jayega.\n\n` +
+                  `📞 Office: *${schoolVars.contact}*`;
+                await sendAndTrack(holdReply);
+                recordChatHistoryTurn(chatKey, incomingText || "[Admit Card Request]", holdReply);
+                recordChatLog({
+                  slotId,
+                  phone: activePhone10,
+                  senderName: activeParent?.parentName || senderName,
+                  senderType: "PARENT",
+                  queryType: "ADMIT_CARD_NOT_PUBLISHED",
+                  incomingText: incomingText || "[Admit Card Request]",
+                  replyPreview: "Blocked unpublished Admit Card PDF",
+                });
+                return true;
+              }
+              let sentCount = 0;
+              for (const k of eligible) {
+                const ok = await sendStudentCertOrCardPdf(k, "admit_card", sentCount === 0 ? captionPrefix : "");
+                if (ok) sentCount += 1;
+              }
+              return sentCount > 0;
+            }
+            if (preferType === "marksheet") {
+              const eligible = kidsList.slice(0, 3).filter((k) => isMarksheetPublishedForStudent(k));
+              if (eligible.length === 0) {
+                const holdReply =
+                  `${captionPrefix}⏳ *${schoolVars.schoolName} — Exam Marksheet / Result*\n\n` +
+                  `Abhi Exam Marksheet / Result school dwara *publish nahi kiya gaya hai*। Jab teacher/admin marks publish kar denge, tab aapko yahin se turant official Marksheet PDF mil jayega.\n\n` +
+                  `📞 Office: *${schoolVars.contact}*`;
+                await sendAndTrack(holdReply);
+                recordChatHistoryTurn(chatKey, incomingText || "[Marksheet Request]", holdReply);
+                recordChatLog({
+                  slotId,
+                  phone: activePhone10,
+                  senderName: activeParent?.parentName || senderName,
+                  senderType: "PARENT",
+                  queryType: "MARKSHEET_NOT_PUBLISHED",
+                  incomingText: incomingText || "[Marksheet Request]",
+                  replyPreview: "Blocked unpublished Marksheet PDF",
+                });
+                return true;
+              }
+              let sentCount = 0;
+              for (const k of eligible) {
+                const ok = await sendStudentCertOrCardPdf(k, "marksheet", sentCount === 0 ? captionPrefix : "");
+                if (ok) sentCount += 1;
+              }
+              return sentCount > 0;
+            }
+            if (preferType === "id_card" || preferType === "bonafide") {
               let sentCount = 0;
               for (const k of kidsList.slice(0, 3)) {
                 const ok = await sendStudentCertOrCardPdf(k, preferType, sentCount === 0 ? captionPrefix : "");
@@ -8905,7 +9285,10 @@ async function startWhatsAppSlot(slotId) {
                 await sendOfficialPaidReceiptPdf(paidKid, paidRec, isAdm);
               }
               await sendStudentCertOrCardPdf(primaryKid, "id_card", admRec || paidRec ? "" : captionPrefix);
-              if (primaryKid && ((Array.isArray(primaryKid.allExamResults) && primaryKid.allExamResults.length > 0) || primaryKid.latestExamResult)) {
+              if (primaryKid && getPublishedAdmitConfigForStudent(primaryKid)) {
+                await sendStudentCertOrCardPdf(primaryKid, "admit_card", "");
+              }
+              if (primaryKid && isMarksheetPublishedForStudent(primaryKid)) {
                 await sendStudentCertOrCardPdf(primaryKid, "marksheet", "");
               }
               return true;
@@ -8934,6 +9317,7 @@ async function startWhatsAppSlot(slotId) {
                 studentName: unpaidKids.map((k) => k.name).join(", "),
                 className: unpaidKids.map((k) => k.className).join(" / "),
                 rollNo: unpaidKids[0].rollNo || "",
+                admissionNo: unpaidKids[0].admissionNo || "",
                 month: unpaidKids[0].feeMonth || getIstDateStr(0).slice(0, 7),
                 monthLabel: unpaidKids[0].feeMonth || "Current Due",
                 balanceDue: totalDue,
@@ -8942,14 +9326,30 @@ async function startWhatsAppSlot(slotId) {
                 earlyDiscount: 0,
                 netPayableWithDiscount: totalDue,
                 upiId: syncedSchoolUpiInfo?.upiId || "",
+                discountSlabs: schoolVars.discountSlabs || undefined,
+                lastPaidAmount: unpaidKids[0].lastPaidAmount || 0,
+                lastPaidDate: unpaidKids[0].lastPaidDate || "",
+                lastDueAmount: unpaidKids[0].lastDueAmount || 0,
+                lastDueDate: unpaidKids[0].lastDueDate || "",
+                feeItems:
+                  unpaidKids.length === 1 && Array.isArray(unpaidKids[0].unpaidFeeItems)
+                    ? unpaidKids[0].unpaidFeeItems
+                    : undefined,
                 children: unpaidKids.map((k) => ({
                   studentId: k.id,
                   studentName: k.name,
                   className: k.className,
                   rollNo: k.rollNo || "",
+                  admissionNo: k.admissionNo || "",
                   monthlyAmount: Number(k.monthlyAmount || k.pendingDueAmount || 0),
                   oldArrears: Number(k.oldArrears || 0),
                   balanceDue: Number(k.pendingDueAmount || 0),
+                  lastPaidAmount: Number(k.lastPaidAmount || 0),
+                  lastPaidDate: k.lastPaidDate || "",
+                  lastDueAmount: Number(k.lastDueAmount || 0),
+                  lastDueDate: k.lastDueDate || "",
+                  feeItems: Array.isArray(k.unpaidFeeItems) ? k.unpaidFeeItems : undefined,
+                  isSiblingDiscountAccount: Boolean(k.isSiblingDiscountAccount),
                 })),
               };
               const officialRes =
@@ -9267,6 +9667,46 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
+          // Rule 6b: Direct User AI Pause / Silence ("Stop AI", "AI Band", "AI Chup", "Sir se baat")
+          if (!isWhitelistedStaff) {
+            const pauseReqClean = String(incomingText || "")
+              .toLowerCase()
+              .replace(/[🙏👍!.,?]+/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+            const isDirectSilenceAiRequest =
+              /^(?:please\s+|plz\s+|bhai\s+|bhai\s+ji\s+|ji\s+)?(?:stop\s*ai|ai\s*stop|mute\s*ai|ai\s*mute|pause\s*ai|ai\s*pause|stop\s*bot|bot\s*stop|bot\s*band(?:\s*karo|\s*karein|\s*kar\s*do)?|ai\s*(?:band|chup)(?:\s*(?:karo|karein|kar\s*do|ho\s*jao|raho))?|chup\s*(?:ho\s*jao|raho|karo)\s*(?:ai|bot)?|ai\s*ko\s*(?:band|chup|roko|pause)\s*(?:karo|karein|kar\s*do)?|(?:mujhe\s+|humko\s+|sirf\s+)?(?:sir|nadim\s*sir|ehsan\s*sir|shahid\s*sir|principal(?:\s*sir)?|director(?:\s*sir)?|admin|office)\s*se\s*(?:seedhi\s*|direct\s*)?(?:baat|talk)\s*(?:karni|karna|karein|kar\s*ni|hai|krni)?(?:\s*hai)?)$/i.test(
+                pauseReqClean
+              );
+            if (isDirectSilenceAiRequest) {
+              const pause24hMs = 24 * 60 * 60 * 1000;
+              humanPausedUntil.set(chatKey, Math.max(humanPausedUntil.get(chatKey) || 0, Date.now() + pause24hMs));
+              awaitingFeeClassMap.delete(chatKey);
+              awaitingLeadCapture.delete(chatKey);
+              scheduleChatStatePersist();
+              const statusNote = getActiveSirStatusNote();
+              const namePrefix = parentMatch?.parentName ? ` *${parentMatch.parentName}* Ji` : "";
+              const slotOwner = getSlotOwnerName(slotId);
+              const pauseReply =
+                `Theek hai${namePrefix}! 👍${statusNote ? ` ${statusNote}` : ""}\n\n` +
+                `🔇 *NSTA AI* is chat me agle *24 ghante* ke liye chup/pause kar diya gaya hai — aap apna message yahin chhod dein, free hote hi *${slotOwner}* khud aapse baat karenge.\n` +
+                `_(Turant wapas chalu karne ke liye *#on* likhein)_`;
+              await sendAndTrack(pauseReply);
+              recordChatHistoryTurn(chatKey, incomingText, pauseReply);
+              recordChatLog({
+                slotId,
+                phone: senderPhone10,
+                senderName: parentMatch?.parentName || senderName,
+                senderType,
+                queryType: "PAUSED",
+                incomingText,
+                replyPreview: pauseReply,
+                needsFollowup: true,
+              });
+              continue;
+            }
+          }
+
           // Rule 7: Smart Multi-Turn Student Verification (runs FIRST before menu/fee traps!)
           const pendingFeeClass = awaitingFeeClassMap.get(chatKey);
           const hasActiveFeeClassPrompt = Boolean(pendingFeeClass && Date.now() - pendingFeeClass.at < 20 * 60 * 1000);
@@ -9423,8 +9863,7 @@ async function startWhatsAppSlot(slotId) {
               }
               scheduleChatStatePersist();
               if (shouldSendIntro) {
-                const introMsg = buildFirstTimeIntroText(isRegisteredParent, parentMatch);
-                await sendAndTrack(verifiedBannerPrefix + introMsg);
+                await sendWelcomePdfAndTrack(verifiedBannerPrefix);
                 await new Promise((r) => setTimeout(r, 1400));
               }
               const menuMsg = buildMainMenuText(isRegisteredParent, parentMatch);
@@ -9438,7 +9877,7 @@ async function startWhatsAppSlot(slotId) {
                 senderType,
                 queryType: shouldSendIntro ? "INTRO_AND_MENU" : "MENU",
                 incomingText,
-                replyPreview: shouldSendIntro ? "Sent First-Time Intro + Menu" : "Sent Main Menu",
+                replyPreview: shouldSendIntro ? "Sent First-Time Welcome PDF + Menu" : "Sent Main Menu",
               });
               continue;
             }
@@ -9462,8 +9901,7 @@ async function startWhatsAppSlot(slotId) {
             }
             scheduleChatStatePersist();
             if (shouldSendIntro) {
-              const introMsg = buildFirstTimeIntroText(isRegisteredParent, parentMatch);
-              await sendAndTrack(introMsg);
+              await sendWelcomePdfAndTrack("");
               await new Promise((r) => setTimeout(r, 1400));
             }
             const menuMsg = buildMainMenuText(isRegisteredParent, parentMatch);
@@ -9476,7 +9914,7 @@ async function startWhatsAppSlot(slotId) {
               senderType,
               queryType: shouldSendIntro ? "INTRO_AND_MENU_24H" : "MENU_24H",
               incomingText,
-              replyPreview: shouldSendIntro ? "Sent First-Time Intro + Initial Menu" : "Sent Initial Main Menu",
+              replyPreview: shouldSendIntro ? "Sent First-Time Welcome PDF + Initial Menu" : "Sent Initial Main Menu",
             });
             continue;
           }
@@ -9638,6 +10076,9 @@ async function startWhatsAppSlot(slotId) {
               } else if (/(teacher|class\s*teacher|madam|faculty)/i.test(qLower)) {
                 zeroCallReply = formatTeachersReply(effectiveIncomingText);
                 zeroCallTag = "TEACHERS_ZERO";
+              } else if (/(?:(?:\bschool\+?\s*app|\bnsta\s*app|\bapk\b|play\s*store)|(?:app\s*(?:ka\s*)?link|download\s*(?:the\s*)?app|app\s*download|install\s*app|app\s*(?:bhej|bhejo|chahiye|de\s*do|dijiye|link)))/i.test(qLower)) {
+                zeroCallReply = formatAppLinkReply();
+                zeroCallTag = "APP_LINK_ZERO";
               } else if (/(address|pata|location|map|kahan\s*hai|office\s*number|contact\s*number)/i.test(qLower)) {
                 zeroCallReply = formatAddressContactReply();
                 zeroCallTag = "ADDRESS_ZERO";
@@ -10402,7 +10843,9 @@ app.post("/api/import-session/:slotId", async (req, res) => {
 });
 
 function renderQrPageHtml(onlySlot = null, pinQuery = "") {
-  const slotsToRender = onlySlot ? [onlySlot] : ALL_SLOT_IDS;
+  const slotsToRender = onlySlot
+    ? [onlySlot]
+    : ALL_SLOT_IDS.filter((id) => id <= 4 || liveConfig.slots?.[id]?.enabled);
   const initialSlotsObj = {};
   for (const id of ALL_SLOT_IDS) {
     initialSlotsObj[id] = buildSlotPublicState(id);
@@ -10411,12 +10854,14 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 
   const cardsHtml = slotsToRender
     .map((id) => {
-      const label = escapeHtml(liveConfig.slots[id]?.label || `Number ${id}`);
+      const owner = getSlotOwnerName(id);
+      const powerTag = slotHasAdminPower(id) ? "🔑 Admin Power" : "💬 Parent Reply";
+      const label = escapeHtml(`${owner} (${powerTag})`);
       return `
         <div class="card" id="slot-card-${id}">
           <div class="head">
             <div>
-              <div class="title">Slot ${id}: <span id="slot-label-${id}">${label}</span></div>
+              <div class="title">QR #${id}: <span id="slot-label-${id}">${label}</span></div>
               <div class="sub" id="slot-sub-${id}">Checking status...</div>
             </div>
             <span class="badge" id="slot-badge-${id}">STARTING</span>
