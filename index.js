@@ -953,6 +953,10 @@ function getSchoolInfoVars() {
     schoolName: syncedSchoolMeta.name || liveConfig.schoolName || "Life Maker Public School",
     address: syncedSchoolMeta.address || liveConfig.schoolAddress || "Affour, Nagra, Saran",
     contact: syncedSchoolMeta.phone || liveConfig.schoolContact || "9525400122, 9835763641",
+    logoUrl: String(syncedSchoolMeta.logoUrl || liveConfig.schoolLogoUrl || "").trim(),
+    affiliation: String(syncedSchoolMeta.affiliation || liveConfig.schoolAffiliation || "").trim(),
+    principalName: String(syncedSchoolMeta.principalName || liveConfig.principalName || "Principal").trim(),
+    principalSignatureUrl: String(syncedSchoolMeta.principalSignatureUrl || liveConfig.principalSignatureUrl || "").trim(),
     portalUrl: liveConfig.portalUrl || "https://lmps27.vercel.app",
     locationUrl: String(liveConfig.schoolLocationUrl || "").trim(),
   };
@@ -1426,6 +1430,14 @@ function scheduleOutboxFlush(delayMs = 2500) {
   }, delayMs);
 }
 
+function isValidPdfBuffer(buf) {
+  return (
+    Buffer.isBuffer(buf) &&
+    buf.length >= 1200 &&
+    buf.subarray(0, 5).toString("ascii") === "%PDF-"
+  );
+}
+
 // ── SUPABASE STORAGE PDF FETCH & AUTO-CLEANUP ─────────────────────────────────
 async function downloadOutboxPdfFromStorage(item) {
   if (!item) return null;
@@ -1437,9 +1449,11 @@ async function downloadOutboxPdfFromStorage(item) {
         const { data, error } = await supabase.storage.from(bucket).download(cleanPath);
         if (!error && data) {
           const ab = await data.arrayBuffer();
-          if (ab && ab.byteLength > 200) {
-            return Buffer.from(ab);
+          const buf = ab ? Buffer.from(ab) : null;
+          if (isValidPdfBuffer(buf)) {
+            return buf;
           }
+          console.warn(`[Bot] Storage PDF rejected (size=${buf?.length || 0}); falling back to pdfkit.`);
         }
       } catch (err) {
         console.warn("[Bot] Storage PDF download fallback to pdfkit:", err?.message || err);
@@ -1454,9 +1468,11 @@ async function downloadOutboxPdfFromStorage(item) {
       clearTimeout(timer);
       if (res.ok) {
         const ab = await res.arrayBuffer();
-        if (ab && ab.byteLength > 200) {
-          return Buffer.from(ab);
+        const buf = ab ? Buffer.from(ab) : null;
+        if (isValidPdfBuffer(buf)) {
+          return buf;
         }
+        console.warn(`[Bot] pdfUrl payload rejected (size=${buf?.length || 0}); falling back to pdfkit.`);
       }
     } catch (err) {
       console.warn("[Bot] pdfUrl download fallback to pdfkit:", err?.message || err);
@@ -1498,10 +1514,55 @@ async function cleanupOutboxStorageFile(item) {
   }
 }
 
+let lastBucketPurgeAt = 0;
+
+async function cleanupStaleTempStoragePdfs(force = false) {
+  if (!supabase || !SCHOOL_ID) return 0;
+  const nowMs = Date.now();
+  if (!force && nowMs - lastBucketPurgeAt < 4 * 60 * 1000) return 0;
+  lastBucketPurgeAt = nowMs;
+
+  const tenMinsMs = 10 * 60 * 1000;
+  const activePendingPaths = new Set(
+    (Array.isArray(cachedOutboxDoc?.items) ? cachedOutboxDoc.items : [])
+      .filter((i) => i && i.status === "PENDING" && i.pdfStoragePath)
+      .map((i) => String(i.pdfStoragePath).trim().replace(/^\/+/, ""))
+  );
+
+  let removedCount = 0;
+  for (const folder of [`on_demand/${SCHOOL_ID}`, `outbox/${SCHOOL_ID}`]) {
+    try {
+      const { data: files, error } = await supabase.storage
+        .from("whatsapp-slips")
+        .list(folder, { limit: 100 });
+      if (error || !Array.isArray(files) || files.length === 0) continue;
+
+      const toDelete = [];
+      for (const f of files) {
+        if (!f?.name || f.id === null) continue;
+        const fullPath = `${folder}/${f.name}`;
+        if (activePendingPaths.has(fullPath)) continue;
+        const tsMs = Date.parse(f.updated_at || f.created_at || "");
+        const isExpired = Number.isFinite(tsMs) ? nowMs - tsMs >= tenMinsMs : true;
+        if (isExpired) toDelete.push(fullPath);
+      }
+      for (let i = 0; i < toDelete.length; i += 50) {
+        const chunk = toDelete.slice(i, i + 50);
+        const { error: remErr } = await supabase.storage.from("whatsapp-slips").remove(chunk);
+        if (!remErr) removedCount += chunk.length;
+      }
+    } catch {}
+  }
+  if (removedCount > 0) {
+    console.log(`[Bot] Auto-purged ${removedCount} temp PDF(s) >10 min old from whatsapp-slips.`);
+  }
+  return removedCount;
+}
+
 async function sweepOrphanedOutboxStorageFiles() {
   if (!supabase || !Array.isArray(cachedOutboxDoc?.items)) return;
   const nowMs = Date.now();
-  const sevenDaysMs = 7 * 86400000;
+  const tenMinsMs = 10 * 60 * 1000;
   let cleanedAny = false;
   for (const item of cachedOutboxDoc.items) {
     if (!item?.pdfStoragePath || item.storageCleanedAt) continue;
@@ -1510,10 +1571,10 @@ async function sweepOrphanedOutboxStorageFiles() {
       item.status === "SKIPPED_ALREADY_PAID" ||
       item.status === "SKIPPED_NO_PHONE" ||
       item.status === "CANCELLED";
-    const isStaleFailed =
-      item.status === "FAILED" &&
-      nowMs - new Date(item.updatedAt || item.createdAt || 0).getTime() > sevenDaysMs;
-    if (isTerminal || isStaleFailed) {
+    const isStaleTemp =
+      nowMs - new Date(item.updatedAt || item.createdAt || 0).getTime() > tenMinsMs &&
+      item.status !== "PENDING";
+    if (isTerminal || isStaleTemp) {
       const ok = await cleanupOutboxStorageFile(item);
       if (ok) cleanedAny = true;
     }
@@ -1521,6 +1582,130 @@ async function sweepOrphanedOutboxStorageFiles() {
   if (cleanedAny) {
     scheduleOutboxFlush(1500);
   }
+  await cleanupStaleTempStoragePdfs(false);
+}
+
+/**
+ * Zero-bloat On-Demand Trigger Bridge:
+ * Requests the currently open SCHOOL+ App to render THAT single student's exact Official App PDF
+ * temporarily to Supabase Storage, downloads it within <=15s, and returns a cleanup() callback
+ * that deletes the file from Supabase right after WhatsApp delivery.
+ */
+async function tryFetchOfficialAppDocumentPdf({ kid, docType, phone10 = "", maxWaitMs = 15000 }) {
+  if (!supabase || !SCHOOL_ID || !kid?.id || !docType) return null;
+  const reqDocPath = `schools/${SCHOOL_ID}/whatsapp_doc_requests/main`;
+  const collectionPath = `schools/${SCHOOL_ID}/whatsapp_doc_requests`;
+  const requestId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const nowIso = new Date().toISOString();
+  const tenMinsMs = 10 * 60 * 1000;
+
+  const readReqs = async () => {
+    const { data } = await supabase
+      .from("kv_documents")
+      .select("data")
+      .eq("path", reqDocPath)
+      .maybeSingle();
+    return Array.isArray(data?.data?.requests) ? data.data.requests : [];
+  };
+
+  const writeReqs = async (requestsList) => {
+    const clean = requestsList
+      .filter((r) => r && Date.now() - Date.parse(r.createdAt || "") < tenMinsMs)
+      .slice(-16);
+    await supabase.from("kv_documents").upsert(
+      {
+        path: reqDocPath,
+        collection_path: collectionPath,
+        doc_id: "main",
+        school_id: SCHOOL_ID,
+        data: {
+          id: "main",
+          schoolId: SCHOOL_ID,
+          requests: clean,
+          updatedAt: new Date().toISOString(),
+        },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "path" }
+    );
+  };
+
+  try {
+    const existing = await readReqs();
+    await writeReqs([
+      ...existing,
+      {
+        requestId,
+        studentId: kid.id,
+        studentName: kid.name || "Student",
+        className: kid.className || "",
+        admissionNo: kid.admissionNo || "",
+        docType,
+        phone10,
+        status: "PENDING",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ]);
+
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 1100));
+      const latest = await readReqs();
+      const found = latest.find((r) => r && r.requestId === requestId);
+      if (!found) continue;
+      if (found.status === "ERROR") {
+        console.warn(`[Bot][Bridge] App returned error for ${docType} (${kid.name}): ${found.error || "unknown"}`);
+        return null;
+      }
+      if (found.status === "READY" && found.pdfStoragePath) {
+        const bucket = String(found.pdfStorageBucket || "whatsapp-slips").trim();
+        const cleanPath = String(found.pdfStoragePath).trim().replace(/^\/+/, "");
+        const { data: blobData, error: dlErr } = await supabase.storage.from(bucket).download(cleanPath);
+        if (dlErr || !blobData) {
+          console.warn(`[Bot][Bridge] Download failed for ${cleanPath}: ${dlErr?.message || "no data"}`);
+          return null;
+        }
+        const ab = await blobData.arrayBuffer();
+        const pdfBuf = ab ? Buffer.from(ab) : null;
+        if (!isValidPdfBuffer(pdfBuf)) {
+          console.warn(`[Bot][Bridge] Downloaded PDF invalid (${pdfBuf?.length || 0} bytes); falling back.`);
+          await supabase.storage.from(bucket).remove([cleanPath]).catch(() => {});
+          return null;
+        }
+        return {
+          pdfBuf,
+          fileName: String(found.fileName || "").trim() || null,
+          cleanup: async () => {
+            try {
+              const cur = await readReqs();
+              await writeReqs(
+                cur.map((r) =>
+                  r.requestId === requestId ? { ...r, status: "SENT", updatedAt: new Date().toISOString() } : r
+                )
+              );
+            } catch {}
+            try {
+              await supabase.storage.from(bucket).remove([cleanPath]);
+            } catch {}
+          },
+        };
+      }
+    }
+
+    // Timeout after maxWaitMs (App closed/offline) -> mark FALLBACK so stale PENDING doesn't linger
+    try {
+      const cur = await readReqs();
+      await writeReqs(
+        cur.map((r) =>
+          r.requestId === requestId ? { ...r, status: "FALLBACK", updatedAt: new Date().toISOString() } : r
+        )
+      );
+    } catch {}
+  } catch (err) {
+    console.warn("[Bot][Bridge] On-demand trigger fallback:", err?.message || err);
+  }
+  return null;
 }
 
 // ── BAILEYS DELIVERED / BLUE-TICK (READ) TRACKING ─────────────────────────────
@@ -2325,6 +2510,9 @@ async function runOutboxDripWorker() {
       const pdfBuf =
         (await downloadOutboxPdfFromStorage(freshItem)) ||
         (await generateFeeReceiptPdfBuffer(freshItem, schoolVars));
+      if (!isValidPdfBuffer(pdfBuf)) {
+        throw new Error(`Generated Fee Receipt PDF is invalid or blank (${pdfBuf?.length || 0} bytes)`);
+      }
       const caption = buildOutboxWhatsAppCaption(freshItem, schoolVars);
       const safeName = String(freshItem.studentName || "Student").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 28);
       const isAdmFile =
@@ -2340,6 +2528,9 @@ async function runOutboxDripWorker() {
       const pdfBuf =
         (await downloadOutboxPdfFromStorage(freshItem)) ||
         (await generateFeeDemandPdfBuffer(freshItem, schoolVars));
+      if (!isValidPdfBuffer(pdfBuf)) {
+        throw new Error(`Generated Fee Demand PDF is invalid or blank (${pdfBuf?.length || 0} bytes)`);
+      }
       const caption = buildOutboxWhatsAppCaption(freshItem, schoolVars);
       const safeName = String(freshItem.studentName || "Student").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 28);
       const prefix = freshItem.kind === "FAMILY_FEE_DEMAND_PDF" ? "Family_Fee_Slip" : "Fee_Demand_Slip";
@@ -5990,6 +6181,7 @@ async function refreshSchoolConfigFromSupabase() {
       chatStateLoadedFromCloud = true;
     }
     await refreshOutboxFromSupabase();
+    await cleanupStaleTempStoragePdfs(false);
   } catch (err) {
     syncHealthState.lastSyncError = String(err?.message || err);
     console.warn("[Bot] Supabase config sync note:", err?.message || err);
@@ -8572,12 +8764,24 @@ async function startWhatsAppSlot(slotId) {
                 admit_card: { title: "Exam Admit Card", file: "Exam_Admit_Card", tag: "ADMIT_CARD_PDF" },
               };
               const meta = docLabels[docKind] || docLabels.id_card;
-              const pdfBuf = await generateStudentDocumentPdfBuffer(
-                docKind,
+              const officialRes = await tryFetchOfficialAppDocumentPdf({
                 kid,
-                { parentName: activeParent.parentName || kid.fatherName, phone10: activePhone10 || "" },
-                schoolVars
-              );
+                docType: docKind,
+                phone10: activePhone10 || "",
+              });
+              const pdfBuf =
+                officialRes?.pdfBuf ||
+                (await generateStudentDocumentPdfBuffer(
+                  docKind,
+                  kid,
+                  { parentName: activeParent.parentName || kid.fatherName, phone10: activePhone10 || "" },
+                  schoolVars
+                ));
+              if (!isValidPdfBuffer(pdfBuf)) {
+                console.warn(`[Bot] Aborting invalid ${docKind} PDF send (${pdfBuf?.length || 0} bytes)`);
+                if (officialRes?.cleanup) await officialRes.cleanup();
+                return false;
+              }
               const safeSlug = String(kid.name || "Student").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24);
               const target = replyJid || chatJid;
               const caption =
@@ -8588,9 +8792,10 @@ async function startWhatsAppSlot(slotId) {
               const sentDoc = await sock.sendMessage(target, {
                 document: pdfBuf,
                 mimetype: "application/pdf",
-                fileName: `${meta.file}_${safeSlug}.pdf`,
+                fileName: officialRes?.fileName || `${meta.file}_${safeSlug}.pdf`,
                 caption,
               });
+              if (officialRes?.cleanup) await officialRes.cleanup();
               if (sentDoc?.key?.id) {
                 botSentMessageIds.add(sentDoc.key.id);
                 setTimeout(() => botSentMessageIds.delete(sentDoc.key.id), 5 * 60 * 1000);
@@ -8604,7 +8809,7 @@ async function startWhatsAppSlot(slotId) {
                 senderType: "PARENT",
                 queryType: meta.tag,
                 incomingText: incomingText || `[${meta.title}]`,
-                replyPreview: `Sent ${meta.title} PDF for ${kid.name}`,
+                replyPreview: `Sent ${officialRes ? "Official App " : ""}${meta.title} PDF for ${kid.name}`,
               });
               return true;
             };
@@ -8644,16 +8849,27 @@ async function startWhatsAppSlot(slotId) {
                   },
                 ],
               };
-              const pdfBuf = await generateFeeReceiptPdfBuffer(recItem, schoolVars);
+              const officialRes = await tryFetchOfficialAppDocumentPdf({
+                kid,
+                docType: isAdm ? "admission_receipt" : "receipt",
+                phone10: activePhone10 || "",
+              });
+              const pdfBuf = officialRes?.pdfBuf || (await generateFeeReceiptPdfBuffer(recItem, schoolVars));
+              if (!isValidPdfBuffer(pdfBuf)) {
+                console.warn(`[Bot] Aborting invalid Fee Receipt PDF send (${pdfBuf?.length || 0} bytes)`);
+                if (officialRes?.cleanup) await officialRes.cleanup();
+                return false;
+              }
               const caption = `${captionPrefix}${buildOutboxWhatsAppCaption(recItem, schoolVars)}`;
               const safeStudentSlug = String(kid.name || "Student").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24);
               const target = replyJid || chatJid;
               const sentPdf = await sock.sendMessage(target, {
                 document: pdfBuf,
                 mimetype: "application/pdf",
-                fileName: `${isAdm ? "Admission_Receipt" : "Fee_Receipt"}_${safeStudentSlug}_${recItem.receiptNo}.pdf`,
+                fileName: officialRes?.fileName || `${isAdm ? "Admission_Receipt" : "Fee_Receipt"}_${safeStudentSlug}_${recItem.receiptNo}.pdf`,
                 caption,
               });
+              if (officialRes?.cleanup) await officialRes.cleanup();
               if (sentPdf?.key?.id) {
                 botSentMessageIds.add(sentPdf.key.id);
                 setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
@@ -8667,7 +8883,7 @@ async function startWhatsAppSlot(slotId) {
                 senderType: "PARENT",
                 queryType: isAdm ? "ADMISSION_RECEIPT_PDF" : "ON_DEMAND_PDF",
                 incomingText: incomingText || "[Receipt PDF Request]",
-                replyPreview: `Sent ${isAdm ? "Admission Receipt" : "Fee Receipt"} #${recItem.receiptNo} (₹${recItem.amount})`,
+                replyPreview: `Sent ${officialRes ? "Official App " : ""}${isAdm ? "Admission Receipt" : "Fee Receipt"} #${recItem.receiptNo} (₹${recItem.amount})`,
               });
               return true;
             };
@@ -8736,15 +8952,31 @@ async function startWhatsAppSlot(slotId) {
                   balanceDue: Number(k.pendingDueAmount || 0),
                 })),
               };
-              const pdfBuf = await generateFeeDemandPdfBuffer(slipItem, schoolVars);
+              const officialRes =
+                unpaidKids.length === 1
+                  ? await tryFetchOfficialAppDocumentPdf({
+                      kid: unpaidKids[0],
+                      docType: "demand_slip",
+                      phone10: activePhone10 || "",
+                    })
+                  : null;
+              const pdfBuf = officialRes?.pdfBuf || (await generateFeeDemandPdfBuffer(slipItem, schoolVars));
+              if (!isValidPdfBuffer(pdfBuf)) {
+                console.warn(`[Bot] Aborting invalid Fee Demand PDF send (${pdfBuf?.length || 0} bytes)`);
+                if (officialRes?.cleanup) await officialRes.cleanup();
+                return false;
+              }
               const caption = `${captionPrefix}${buildOutboxWhatsAppCaption(slipItem, schoolVars)}`;
               const target = replyJid || chatJid;
               const sentPdf = await sock.sendMessage(target, {
                 document: pdfBuf,
                 mimetype: "application/pdf",
-                fileName: `${unpaidKids.length > 1 ? "Family_Fee_Slip" : "Fee_Demand_Slip"}_${activePhone10 || "Student"}.pdf`,
+                fileName:
+                  officialRes?.fileName ||
+                  `${unpaidKids.length > 1 ? "Family_Fee_Slip" : "Fee_Demand_Slip"}_${activePhone10 || "Student"}.pdf`,
                 caption,
               });
+              if (officialRes?.cleanup) await officialRes.cleanup();
               if (sentPdf?.key?.id) {
                 botSentMessageIds.add(sentPdf.key.id);
                 setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
@@ -8781,6 +9013,10 @@ async function startWhatsAppSlot(slotId) {
                 paymentMode: "Verified Clear",
               };
               const pdfBuf = await generateFeeReceiptPdfBuffer(recItem, schoolVars);
+              if (!isValidPdfBuffer(pdfBuf)) {
+                console.warn(`[Bot] Aborting invalid Clear Receipt PDF send (${pdfBuf?.length || 0} bytes)`);
+                return false;
+              }
               const target = replyJid || chatJid;
               const clearCaption =
                 `${captionPrefix}✅ *${schoolVars.schoolName} — Fee Clear Summary*\n` +
@@ -9738,7 +9974,7 @@ app.get("/", (_req, res) => {
   res.json({
     ok: true,
     service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Vision OCR + Safe 24h Follow-Up)`,
-    version: "3.2.1",
+    version: "3.4.0",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -9831,7 +10067,7 @@ app.get("/api/debug", (req, res) => {
   const geminiStatus = buildGeminiStatusPayload();
   res.json({
     ok: true,
-    version: "3.2.1",
+    version: "3.4.0",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -10498,7 +10734,7 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v3.2.1] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
+  console.log(`[Bot v3.4.0] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
   await refreshSchoolConfigFromSupabase();
   void flushGeminiStatsToSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
