@@ -1974,7 +1974,7 @@ async function generateWelcomeLetterPdfBuffer({
   const pageHeight = 841.89; // A4 portrait height (pt)
   const doc = new PDFDocument({
     size: [pageWidth, pageHeight],
-    margins: { top: 8, bottom: 8, left: 12, right: 12 },
+    margins: { top: 0, bottom: 0, left: 0, right: 0 },
     autoFirstPage: true,
   });
   const pdfHandle = setupPdfBuffer(doc);
@@ -1983,475 +1983,669 @@ async function generateWelcomeLetterPdfBuffer({
   const fBold = hasLatin ? "LatinBold" : "Helvetica-Bold";
 
   const schoolName = toPdfSafeText(schoolVars.schoolName || "LIFE MAKER PUBLIC SCHOOL", "LIFE MAKER PUBLIC SCHOOL");
-  const schoolAddress = toPdfSafeText(schoolVars.address || "Official Digital Campus", "Official Digital Campus");
-  const schoolPhone = toPdfSafeText(schoolVars.contact || "", "");
-  const cleanOwner = toPdfSafeText(ownerName || "Sir", "Sir");
+  const schoolAddress = toPdfSafeText(schoolVars.address || "DHARAKA MARKET AFFOUR NAGRA SARAN", "DHARAKA MARKET AFFOUR NAGRA SARAN");
+  const schoolPhone = toPdfSafeText(schoolVars.contact || "9525400122, 9835763641", "");
+  const cleanOwner = toPdfSafeText(ownerName || "Nadim Sir", "Nadim Sir");
   const rawDirName = String(schoolVars.directorName || "").trim();
   const rawPrinName = String(schoolVars.principalName || "").trim();
   const cleanDirInput = /^(director(?:\s*sir)?)$/i.test(rawDirName) ? "" : rawDirName;
   const cleanPrinInput = /^(principal(?:\s*sir)?)$/i.test(rawPrinName) ? "" : rawPrinName;
-  const directorDisplay = toPdfSafeText(cleanDirInput || "Ehsan Sir", "Ehsan Sir");
-  const principalDisplay = toPdfSafeText(cleanPrinInput || "Shahid Khan Sir", "Shahid Khan Sir");
+  const directorDisplay = toPdfSafeText(cleanDirInput || "Ehsan Hussain", "Ehsan Hussain");
+  const principalDisplay = toPdfSafeText(cleanPrinInput || "SHAHID KHAN SIR", "SHAHID KHAN SIR");
   const appUrl = String(schoolVars.appDownloadUrl || schoolVars.portalUrl || "https://lmps27.vercel.app").trim();
   const parentName = isRegisteredParent && parentMatch?.parentName ? toPdfSafeText(parentMatch.parentName, "") : "";
 
   const [fetchedSchoolLogo, appQrBuf] = await Promise.all([
     fetchLogoBuffer(schoolVars.logoUrl || "/branding/lmps-default-logo.png", schoolVars),
-    skipAppDownloadPromo ? Promise.resolve(null) : makeQrPngBuffer(appUrl, 130),
+    skipAppDownloadPromo ? Promise.resolve(null) : makeQrPngBuffer(appUrl, 140),
   ]);
   const schoolLogoBuf = fetchedSchoolLogo || loadLocalAssetBuffer("assets/school-logo.png");
   const schoolPlusLogoBuf =
     loadLocalAssetBuffer("assets/schoolplus-logo.png") ||
     (await fetchLogoBuffer("/branding/schoolplus-splash-logo.png", schoolVars));
 
-  const cardX = 18;
-  const cardW = pageWidth - 36; // 559.28 pt
-  const topCardY = 14;
-  const cardH = 388;
-  const bottomCardY = 438;
+  const padX = 18;
+  const innerW = pageWidth - padX * 2; // 559.28 pt
+  const cutY = 418;
 
-  const drawScissorMark = (cx, cy) => {
+  const drawVerticalGradientRect = (x, y, w, h, colorTop, colorBottom, radius = 0) => {
     doc.save();
-    doc.strokeColor("#475569").lineWidth(0.9);
-    doc.circle(cx, cy - 3, 2.3).stroke();
-    doc.circle(cx, cy + 3, 2.3).stroke();
-    doc.moveTo(cx + 2, cy - 2).lineTo(cx + 10, cy + 3).stroke();
-    doc.moveTo(cx + 2, cy + 2).lineTo(cx + 10, cy - 3).stroke();
+    const grad = doc.linearGradient(x, y, x, y + h);
+    grad.stop(0, colorTop).stop(1, colorBottom);
+    if (radius > 0) doc.roundedRect(x, y, w, h, radius);
+    else doc.rect(x, y, w, h);
+    doc.fill(grad);
     doc.restore();
   };
 
-  const drawWelcomeFooter = (fy, isHindi) => {
-    const fH = 56;
-    drawBox(doc, cardX + 8, fy, cardW - 16, fH, {
-      radius: 5,
-      fill: "#f8fafc",
-      stroke: "#cbd5e1",
-      lineWidth: 0.7,
-    });
-    // Vertical dividers separating Left Management | Center Thanks | Right Developer+Logo
+  const drawHorizontalNavyHeader = (yTop, hHeader, isHindi) => {
+    // Full-width deep midnight navy gradient banner
     doc.save();
-    doc.strokeColor("#cbd5e1").lineWidth(0.6);
-    doc.moveTo(cardX + 184, fy + 6).lineTo(cardX + 184, fy + fH - 6).stroke();
-    doc.moveTo(cardX + 368, fy + 6).lineTo(cardX + 368, fy + fH - 6).stroke();
+    const navGrad = doc.linearGradient(0, yTop, pageWidth, yTop + hHeader);
+    navGrad.stop(0, "#0b192b").stop(0.5, "#17314f").stop(1, "#0b192b");
+    doc.rect(0, yTop, pageWidth, hHeader).fill(navGrad);
     doc.restore();
 
-    // Left Side: Director & Principal
+    // Crisp champagne-gold bottom rule
+    doc.save();
+    const goldRule = doc.linearGradient(0, yTop + hHeader, pageWidth, yTop + hHeader);
+    goldRule.stop(0, "#a87e28").stop(0.5, "#e6c368").stop(1, "#a87e28");
+    doc.rect(0, yTop + hHeader, pageWidth, 2.4).fill(goldRule);
+    doc.restore();
+
+    // Left circular crest badge with school logo
+    const emblemCx = padX + 22;
+    const emblemCy = yTop + hHeader / 2;
+    doc.save();
+    doc.circle(emblemCx, emblemCy, 19.5).fill("#0d1e33");
+    doc.lineWidth(1.4).strokeColor("#d9b15b").circle(emblemCx, emblemCy, 19.5).stroke();
+    doc.lineWidth(0.6).strokeColor("#8a6621").circle(emblemCx, emblemCy, 16.5).stroke();
+    doc.restore();
+
+    if (schoolLogoBuf) {
+      try {
+        doc.save();
+        doc.circle(emblemCx, emblemCy, 15).clip();
+        doc.image(schoolLogoBuf, emblemCx - 15, emblemCy - 15, {
+          fit: [30, 30],
+          align: "center",
+          valign: "center",
+        });
+        doc.restore();
+      } catch {
+        // fallback handled silently
+      }
+    } else {
+      const initials = getSchoolInitials(schoolName);
+      doc.fillColor("#f5d98e").font(fBold).fontSize(10).text(initials, emblemCx - 14, emblemCy - 5, {
+        width: 28,
+        align: "center",
+        lineBreak: false,
+      });
+    }
+
+    // Header Title & Subtitle
+    const titleX = padX + 50;
+    const titleW = pageWidth - titleX - 90;
     if (isHindi && hasDeva) {
-      drawMixedParagraph(doc, "**विद्यालय प्रबंधन (Management)**", cardX + 15, fy + 6, {
-        width: 164,
-        fontSize: 6.7,
-        color: "#0f766e",
+      const isLmps = /life\s*maker\s*public\s*school/i.test(schoolName);
+      const hiTitle = isLmps
+        ? "**लाइफ मेकर पब्लिक स्कूल की ओर से स्वागत पत्र**"
+        : `**${schoolName} की ओर से स्वागत पत्र**`;
+      drawMixedParagraph(doc, hiTitle, titleX, yTop + 9, {
+        width: titleW,
+        fontSize: 13.5,
+        color: "#f7f1e1",
         hasDeva,
         hasLatin,
       });
-      drawMixedParagraph(doc, `निदेशक (Director): **${directorDisplay}**`, cardX + 15, fy + 19, {
-        width: 164,
-        fontSize: 7.4,
+      drawMixedParagraph(
+        doc,
+        `${schoolName.toUpperCase()}  |  स्वागत है 2027  |  व्हाट्सएप डेस्क: ${cleanOwner}`,
+        titleX,
+        yTop + 31,
+        {
+          width: titleW,
+          fontSize: 7.4,
+          color: "#d1d9e4",
+          hasDeva,
+          hasLatin,
+        }
+      );
+    } else {
+      const headingText = `WELCOME LETTER FROM ${schoolName.toUpperCase()}`;
+      const headingSize = headingText.length > 44 ? 10.6 : headingText.length > 36 ? 11.8 : 12.8;
+      doc.fillColor("#f7f1e1").font(fBold).fontSize(headingSize).text(
+        headingText,
+        titleX,
+        yTop + 12,
+        { width: titleW, lineBreak: false }
+      );
+      const subText = `${schoolAddress.toUpperCase()}${schoolPhone ? `  |  Office: ${schoolPhone}` : ""}  |  WhatsApp Desk: ${cleanOwner}`;
+      doc.fillColor("#d1d9e4").font(fReg).fontSize(7.1).text(
+        subText,
+        titleX,
+        yTop + 31,
+        { width: titleW, lineBreak: false }
+      );
+    }
+
+    // Right Corner Hanging Gold Ribbon Flag ("WELCOME TO 2027")
+    const ribW = 62;
+    const ribX = pageWidth - padX - ribW;
+    const ribY = yTop;
+    const ribBodyH = 49;
+    const ribTipY = yTop + 60;
+    doc.save();
+    const ribGrad = doc.linearGradient(ribX, ribY, ribX + ribW, ribTipY);
+    ribGrad.stop(0, "#f2d680").stop(0.5, "#d9ab48").stop(1, "#bd8a28");
+    doc
+      .moveTo(ribX, ribY)
+      .lineTo(ribX + ribW, ribY)
+      .lineTo(ribX + ribW, ribY + ribBodyH)
+      .lineTo(ribX + ribW / 2, ribTipY)
+      .lineTo(ribX, ribY + ribBodyH)
+      .closePath()
+      .fillAndStroke(ribGrad, "#9a6f1e");
+    // Subtle inner highlight line
+    doc
+      .lineWidth(0.5)
+      .strokeColor("#fdf0be")
+      .moveTo(ribX + 2.5, ribY + 1)
+      .lineTo(ribX + 2.5, ribY + ribBodyH - 1.5)
+      .lineTo(ribX + ribW / 2, ribTipY - 2.5)
+      .lineTo(ribX + ribW - 2.5, ribY + ribBodyH - 1.5)
+      .lineTo(ribX + ribW - 2.5, ribY + 1)
+      .stroke();
+    doc.restore();
+
+    doc.fillColor("#0b192b").font(fBold).fontSize(6.4).text("WELCOME TO", ribX, ribY + 11, {
+      width: ribW,
+      align: "center",
+      lineBreak: false,
+    });
+    doc.fillColor("#0b192b").font(fBold).fontSize(17.5).text("2027", ribX, ribY + 21, {
+      width: ribW,
+      align: "center",
+      lineBreak: false,
+    });
+  };
+
+  // Vector icons matching screenshot
+  const drawPeopleIcon = (cx, cy) => {
+    doc.save();
+    doc.fillColor("#b8892c");
+    // Primary person
+    doc.circle(cx - 2, cy - 2.5, 2.2).fill();
+    doc.roundedRect(cx - 5.5, cy + 0.5, 7, 4.2, 2).fill();
+    // Secondary person
+    doc.fillColor("#d4ab4e");
+    doc.circle(cx + 3.2, cy - 1.8, 1.8).fill();
+    doc.roundedRect(cx + 0.6, cy + 1, 5.2, 3.6, 1.6).fill();
+    doc.restore();
+  };
+
+  const drawChatBubbleIcon = (cx, cy) => {
+    doc.save();
+    doc.fillColor("#c59738");
+    doc.roundedRect(cx - 5.5, cy - 4, 11, 7.5, 3).fill();
+    doc
+      .moveTo(cx - 3, cy + 3.2)
+      .lineTo(cx - 4.5, cy + 5.8)
+      .lineTo(cx - 0.5, cy + 3.2)
+      .closePath()
+      .fill();
+    doc.restore();
+  };
+
+  const drawPhoneIcon = (cx, cy) => {
+    doc.save();
+    doc.strokeColor("#b8892c").lineWidth(1.2);
+    doc.roundedRect(cx - 3.6, cy - 5.5, 7.2, 11, 1.4).stroke();
+    doc.fillColor("#d9ab48").rect(cx - 2.2, cy - 3.6, 4.4, 6.6).fill();
+    doc.fillColor("#8a6621").circle(cx, cy + 4.1, 0.7).fill();
+    doc.restore();
+  };
+
+  const drawTechChipIcon = (x, y, size) => {
+    drawBox(doc, x, y, size, size, { radius: 6, fill: "#0d1e33", stroke: "#c99c3c", lineWidth: 0.9 });
+    if (schoolPlusLogoBuf) {
+      try {
+        doc.image(schoolPlusLogoBuf, x + 2.5, y + 2.5, {
+          fit: [size - 5, size - 5],
+          align: "center",
+          valign: "center",
+        });
+        return;
+      } catch {
+        // draw vector chip fallback below
+      }
+    }
+    const cx = x + size / 2;
+    const cy = y + size / 2;
+    doc.save();
+    doc.strokeColor("#38bdf8").lineWidth(0.9);
+    doc.roundedRect(cx - 7, cy - 7, 14, 14, 2).stroke();
+    doc.strokeColor("#e6c368").lineWidth(0.8);
+    doc.roundedRect(cx - 4, cy - 4, 8, 8, 1).stroke();
+    for (const offset of [-4, 0, 4]) {
+      doc.moveTo(cx + offset, cy - 7).lineTo(cx + offset, cy - 10).stroke();
+      doc.moveTo(cx + offset, cy + 7).lineTo(cx + offset, cy + 10).stroke();
+      doc.moveTo(cx - 7, cy + offset).lineTo(cx - 10, cy + offset).stroke();
+      doc.moveTo(cx + 7, cy + offset).lineTo(cx + 10, cy + offset).stroke();
+    }
+    doc.restore();
+  };
+
+  const drawScissorMark = (cx, cy, flipRight = false) => {
+    doc.save();
+    const dir = flipRight ? -1 : 1;
+    doc.strokeColor("#475569").lineWidth(0.9);
+    doc.circle(cx, cy - 2.6, 2.1).stroke();
+    doc.circle(cx, cy + 2.6, 2.1).stroke();
+    doc.moveTo(cx + 2 * dir, cy - 1.8).lineTo(cx + 9.5 * dir, cy + 2.8).stroke();
+    doc.moveTo(cx + 2 * dir, cy + 1.8).lineTo(cx + 9.5 * dir, cy - 2.8).stroke();
+    doc.restore();
+  };
+
+  const drawFramedAppQr = (x, y, size) => {
+    if (!appQrBuf) return;
+    drawBox(doc, x, y, size, size + 10, { radius: 4, fill: "#ffffff", stroke: "#1e3a5f", lineWidth: 0.9 });
+    doc.image(appQrBuf, x + 3, y + 3, { width: size - 6, height: size - 6 });
+    drawBox(doc, x, y + size - 1, size, 11, { radius: 0, fill: "#0d1e33" });
+    doc.fillColor("#f8fafc").font(fBold).fontSize(5.4).text("SCAN APP", x, y + size + 1.8, {
+      width: size,
+      align: "center",
+      lineBreak: false,
+    });
+  };
+
+  const drawWelcomeFooter = (fy, isHindi) => {
+    // Hairline separator above footer
+    doc.save();
+    doc.strokeColor(isHindi ? "#94a3b8" : "#cbd5e1").lineWidth(0.7);
+    doc.moveTo(padX, fy).lineTo(pageWidth - padX, fy).stroke();
+    doc.restore();
+
+    const col1X = padX + 2;
+    const col1W = 165;
+    const div1X = padX + 172;
+    const col2X = div1X + 8;
+    const col2W = 186;
+    const div2X = col2X + col2W + 8;
+    const rightEnd = pageWidth - padX;
+
+    // Subtle vertical dividers
+    doc.save();
+    doc.strokeColor(isHindi ? "#94a3b8" : "#cbd5e1").lineWidth(0.6);
+    doc.moveTo(div1X, fy + 8).lineTo(div1X, fy + 48).stroke();
+    doc.moveTo(div2X, fy + 8).lineTo(div2X, fy + 48).stroke();
+    doc.restore();
+
+    // Left: School Management
+    if (isHindi && hasDeva) {
+      drawMixedParagraph(doc, "**विद्यालय प्रबंधन (Management):**", col1X, fy + 8, {
+        width: col1W,
+        fontSize: 6.9,
         color: "#0f172a",
         hasDeva,
         hasLatin,
       });
-      drawMixedParagraph(doc, `प्रधानाचार्य (Principal): **${principalDisplay}**`, cardX + 15, fy + 33, {
-        width: 164,
-        fontSize: 7.4,
-        color: "#0f172a",
+      drawMixedParagraph(doc, `निदेशक (Director): **${directorDisplay}**`, col1X, fy + 21, {
+        width: col1W,
+        fontSize: 7.2,
+        color: "#1e293b",
+        hasDeva,
+        hasLatin,
+      });
+      drawMixedParagraph(doc, `प्रधानाचार्य (Principal): **${principalDisplay}**`, col1X, fy + 34, {
+        width: col1W,
+        fontSize: 7.2,
+        color: "#1e293b",
         hasDeva,
         hasLatin,
       });
     } else {
-      doc.fillColor("#0f766e").font(fBold).fontSize(6.6).text("SCHOOL MANAGEMENT", cardX + 15, fy + 7, {
-        width: 164,
+      doc.fillColor("#0f172a").font(fBold).fontSize(6.9).text("SCHOOL MANAGEMENT:", col1X, fy + 8, {
+        width: col1W,
         lineBreak: false,
       });
-      drawMixedParagraph(doc, `Director: **${directorDisplay}**`, cardX + 15, fy + 20, {
-        width: 164,
-        fontSize: 7.8,
-        color: "#0f172a",
+      drawMixedParagraph(doc, `Director: **${directorDisplay}**`, col1X, fy + 21, {
+        width: col1W,
+        fontSize: 7.4,
+        color: "#1e293b",
         hasDeva: false,
         hasLatin,
       });
-      drawMixedParagraph(doc, `Principal: **${principalDisplay}**`, cardX + 15, fy + 34, {
-        width: 164,
-        fontSize: 7.8,
-        color: "#0f172a",
+      drawMixedParagraph(doc, `Principal: **${principalDisplay}**`, col1X, fy + 34, {
+        width: col1W,
+        fontSize: 7.4,
+        color: "#1e293b",
         hasDeva: false,
         hasLatin,
       });
     }
 
-    // Center: Appreciation & Ecosystem
+    // Center: Thank You & Ecosystem
     if (isHindi && hasDeva) {
-      drawMixedParagraph(doc, `**${schoolName}** से जुड़ने के लिए धन्यवाद!`, cardX + 190, fy + 12, {
-        width: 172,
-        fontSize: 7.3,
+      drawMixedParagraph(doc, `**${schoolName} से जुड़ने के लिए धन्यवाद!**`, col2X, fy + 13, {
+        width: col2W,
+        fontSize: 7.4,
         color: "#0f172a",
         align: "center",
         hasDeva,
         hasLatin,
       });
-      doc.fillColor("#64748b").font(fBold).fontSize(6.7).text(
+      doc.fillColor("#475569").font(fBold).fontSize(6.7).text(
         "Powered by NSTA AI | School+ Ecosystem",
-        cardX + 190,
+        col2X,
         fy + 33,
-        { width: 172, align: "center", lineBreak: false }
+        { width: col2W, align: "center", lineBreak: false }
       );
     } else {
       doc.fillColor("#0f172a").font(fBold).fontSize(7.4).text(
-        `Thank you for being a part of\n${schoolName}!`,
-        cardX + 190,
-        fy + 10,
-        { width: 172, align: "center", lineGap: 1.5 }
+        `Thank you for being a part of ${schoolName}!`,
+        col2X,
+        fy + 12,
+        { width: col2W, align: "center", lineGap: 1.5 }
       );
-      doc.fillColor("#64748b").font(fBold).fontSize(6.7).text(
+      doc.fillColor("#475569").font(fBold).fontSize(6.7).text(
         "Powered by NSTA AI | School+ Ecosystem",
-        cardX + 190,
-        fy + 37,
-        { width: 172, align: "center", lineBreak: false }
+        col2X,
+        fy + 34,
+        { width: col2W, align: "center", lineBreak: false }
       );
     }
 
-    // Right Side: School+ App Logo + Developer NADIM ANWAR
-    const rightStartX = cardX + 375;
-    if (schoolPlusLogoBuf) {
-      try {
-        drawBox(doc, rightStartX, fy + 8, 40, 40, { radius: 6, fill: "#0f172a", stroke: "#d97706", lineWidth: 0.9 });
-        doc.image(schoolPlusLogoBuf, rightStartX + 2, fy + 10, { fit: [36, 36], align: "center", valign: "center" });
-      } catch {
-        drawBox(doc, rightStartX, fy + 8, 40, 40, { radius: 6, fill: "#0f172a", stroke: "#d97706" });
-        doc.fillColor("#fde68a").font(fBold).fontSize(8).text("S+", rightStartX, fy + 22, { width: 40, align: "center" });
-      }
-    }
-    const devTextX = schoolPlusLogoBuf ? rightStartX + 46 : rightStartX + 4;
-    const devTextW = cardX + cardW - 14 - devTextX;
+    // Right: Developed By NADIM ANWAR + Square Chip Badge
+    const iconSize = 36;
+    const iconX = rightEnd - iconSize;
+    const iconY = fy + 9;
+    drawTechChipIcon(iconX, iconY, iconSize);
+
+    const devTextX = div2X + 4;
+    const devTextW = iconX - devTextX - 7;
     if (isHindi && hasDeva) {
-      drawMixedParagraph(doc, "**ऐप व AI निर्माता (Developer)**", devTextX, fy + 9, {
+      drawMixedParagraph(doc, "**ऐप व AI निर्माता (Developer):**", devTextX, fy + 8, {
         width: devTextW,
         fontSize: 6.4,
-        color: "#b45309",
+        color: "#1e293b",
+        align: "right",
         hasDeva,
         hasLatin,
       });
     } else {
-      doc.fillColor("#b45309").font(fBold).fontSize(6.3).text("DEVELOPED BY", devTextX, fy + 10, {
+      doc.fillColor("#1e293b").font(fBold).fontSize(6.6).text("DEVELOPED BY:", devTextX, fy + 8, {
         width: devTextW,
+        align: "right",
         lineBreak: false,
       });
     }
-    doc.fillColor("#0f172a").font(fBold).fontSize(9.2).text("NADIM ANWAR", devTextX, fy + 21, {
+    doc.fillColor("#0f172a").font(fBold).fontSize(9.2).text("NADIM ANWAR", devTextX, fy + 20, {
       width: devTextW,
+      align: "right",
       lineBreak: false,
     });
-    doc.fillColor("#475569").font(fReg).fontSize(6.6).text("School+ App & NSTA AI", devTextX, fy + 34, {
+    doc.fillColor("#475569").font(fReg).fontSize(6.7).text("School+ App & NSTA AI", devTextX, fy + 33, {
       width: devTextW,
+      align: "right",
       lineBreak: false,
     });
   };
 
   // ==================== 1. TOP HALF: ENGLISH WELCOME LETTER ====================
-  drawBox(doc, cardX, topCardY, cardW, cardH, { radius: 8, fill: "#ffffff", stroke: "#0f172a", lineWidth: 1.3 });
-  drawBox(doc, cardX + 2, topCardY + 2, cardW - 4, 46, { radius: 6, fill: "#0f172a" });
-  drawBox(doc, cardX + 2, topCardY + 46, cardW - 4, 2.5, { fill: "#d97706" });
-
-  if (schoolLogoBuf) {
-    try {
-      drawBox(doc, cardX + 10, topCardY + 7, 36, 36, { radius: 6, fill: "#ffffff", stroke: "#fde68a", lineWidth: 0.8 });
-      doc.image(schoolLogoBuf, cardX + 12, topCardY + 9, { fit: [32, 32], align: "center", valign: "center" });
-    } catch {
-      // skip if invalid logo
-    }
-  }
-  const topTitleX = schoolLogoBuf ? cardX + 54 : cardX + 14;
-  doc.fillColor("#fde68a").font(fBold).fontSize(10.6).text(
-    `WELCOME LETTER FROM ${schoolName.toUpperCase()}`,
-    topTitleX,
-    topCardY + 10,
-    { width: 390, lineBreak: false }
-  );
-  doc.fillColor("#e2e8f0").font(fReg).fontSize(7.4).text(
-    `${schoolAddress}${schoolPhone ? `  |  Office: ${schoolPhone}` : ""}  |  WhatsApp Desk: ${cleanOwner}`,
-    topTitleX,
-    topCardY + 27,
-    { width: 390, lineBreak: false }
-  );
-  drawBox(doc, cardX + cardW - 96, topCardY + 12, 86, 22, { radius: 4, fill: "#fef3c7", stroke: "#f59e0b", lineWidth: 0.6 });
-  doc.fillColor("#92400e").font(fBold).fontSize(7.2).text("WELCOME TO 2027", cardX + cardW - 96, topCardY + 19, {
-    width: 86,
-    align: "center",
-    lineBreak: false,
-  });
+  drawVerticalGradientRect(0, 0, pageWidth, cutY, "#eef1f6", "#f7f6f2", 0);
+  drawHorizontalNavyHeader(0, 54, false);
 
   // Greeting & Announcement Box (English)
-  const annY = topCardY + 54;
-  drawBox(doc, cardX + 8, annY, cardW - 16, 56, { radius: 5, fill: "#fffbeb", stroke: "#f59e0b", lineWidth: 0.8 });
+  const annY = 67;
+  const annH = 58;
+  drawVerticalGradientRect(padX, annY, innerW, annH, "#fcf9f1", "#f3efe4", 6);
+  drawBox(doc, padX, annY, innerW, annH, { radius: 6, stroke: "#d7c395", lineWidth: 0.85 });
   drawMixedParagraph(
     doc,
     `**Good Morning${parentName ? `, ${parentName} Ji` : ""}! Welcome to ${schoolName}!**`,
-    cardX + 16,
-    annY + 6,
-    { width: cardW - 32, fontSize: 8.3, color: "#0f172a", hasDeva: false, hasLatin }
+    padX + 12,
+    annY + 7,
+    { width: innerW - 24, fontSize: 9.2, color: "#0f172a", hasDeva: false, hasLatin }
   );
   drawMixedParagraph(
     doc,
     `**IMPORTANT ANNOUNCEMENT - 1 JANUARY 2027:** From **1 January 2027**, **NSTA AI** is officially available on this WhatsApp account! Whenever **${cleanOwner}** is unavailable, I will assist you instantly. You can get school-related information and services directly through this WhatsApp chat.`,
-    cardX + 16,
-    annY + 20,
-    { width: cardW - 32, fontSize: 7.45, color: "#1e293b", lineGap: 1.5, hasDeva: false, hasLatin }
+    padX + 12,
+    annY + 23,
+    { width: innerW - 24, fontSize: 7.45, color: "#1e293b", lineGap: 1.5, hasDeva: false, hasLatin }
   );
 
   // Middle Columns (English)
-  const midY = annY + 62;
-  const midH = skipAppDownloadPromo ? 204 : 140;
-  const leftW = 318;
-  const rightX = cardX + 8 + leftW + 8;
-  const rightW = cardW - 16 - leftW - 8;
+  const midY = annY + annH + 8; // 133
+  const midH = skipAppDownloadPromo ? 202 : 140;
+  const leftW = 304;
+  const rightX = padX + leftW + 10;
+  const rightW = innerW - leftW - 10;
 
-  drawBox(doc, cardX + 8, midY, leftW, midH, { radius: 5, fill: "#f8fafc", stroke: "#cbd5e1", lineWidth: 0.7 });
-  doc.fillColor("#0f172a").font(fBold).fontSize(8.2).text("What Can I Help You With?", cardX + 16, midY + 7);
+  drawBox(doc, padX, midY, leftW, midH, { radius: 6, fill: "#ffffff", stroke: "#d5cab4", lineWidth: 0.8 });
+  drawPeopleIcon(padX + 17, midY + 14);
+  doc.fillColor("#0f172a").font(fBold).fontSize(8.8).text("What Can I Help You With?", padX + 29, midY + 9);
+
   const enBullets = [
-    "- New Admissions & Admission Enquiries",
-    "- Monthly Fees & Automatic Fee Reminders",
-    "- Instant Fee Slips & Payment Receipts (PDF)",
-    "- Admit Cards & Student ID Cards (PDF)",
-    "- Marksheet & Examination Results",
-    "- Student Attendance & Homework Updates",
-    "- School Bus Routes & Related Information",
+    "New Admissions & Admission Enquiries",
+    "Monthly Fees & Automatic Fee Reminders",
+    "Instant Fee Slips & Payment Receipts (PDF)",
+    "Admit Cards & Student ID Cards (PDF)",
+    "Marksheet & Examination Results",
+    "Student Attendance & Homework Updates",
+    "School Bus Routes & Related Information",
   ];
-  doc.fillColor("#334155").font(fReg).fontSize(skipAppDownloadPromo ? 8.1 : 7.35).text(
-    enBullets.join("\n"),
-    cardX + 16,
-    midY + 21,
-    { width: leftW - 16, lineGap: skipAppDownloadPromo ? 4.2 : 2.3 }
-  );
+  const enBulletStep = skipAppDownloadPromo ? 20 : 14.2;
+  enBullets.forEach((lineText, idx) => {
+    const by = midY + 27 + idx * enBulletStep;
+    doc.save();
+    doc.fillColor("#c99c3c").circle(padX + 16, by + 3.6, 1.8).fill();
+    doc.restore();
+    doc.fillColor("#334155").font(fReg).fontSize(skipAppDownloadPromo ? 8.1 : 7.45).text(
+      lineText,
+      padX + 23,
+      by,
+      { width: leftW - 32, lineBreak: false }
+    );
+  });
 
-  drawBox(doc, rightX, midY, rightW, midH, { radius: 5, fill: "#f0f9ff", stroke: "#7dd3fc", lineWidth: 0.7 });
-  doc.fillColor("#0369a1").font(fBold).fontSize(8.1).text(`Talk Directly to ${cleanOwner}`, rightX + 10, midY + 7, {
-    width: rightW - 20,
+  drawBox(doc, rightX, midY, rightW, midH, { radius: 6, fill: "#ffffff", stroke: "#d5cab4", lineWidth: 0.8 });
+  drawChatBubbleIcon(rightX + 17, midY + 14);
+  doc.fillColor("#0f172a").font(fBold).fontSize(8.6).text(`Talk Directly to ${cleanOwner}`, rightX + 29, midY + 9, {
+    width: rightW - 38,
+    lineBreak: false,
   });
   drawMixedParagraph(
     doc,
     `Simply type **"Sir se baat"** or **"Stop AI"** in this chat.\n\nAI replies will pause for **24 hours** so you can communicate directly with **${cleanOwner}**.\n\nTo activate AI again anytime, simply send **#on**.`,
-    rightX + 10,
-    midY + 23,
-    { width: rightW - 20, fontSize: skipAppDownloadPromo ? 7.9 : 7.3, color: "#0f172a", lineGap: skipAppDownloadPromo ? 2.8 : 1.7, hasDeva: false, hasLatin }
+    rightX + 12,
+    midY + 27,
+    {
+      width: rightW - 24,
+      fontSize: skipAppDownloadPromo ? 7.9 : 7.35,
+      color: "#1e293b",
+      lineGap: skipAppDownloadPromo ? 3.2 : 1.75,
+      hasDeva: false,
+      hasLatin,
+    }
   );
-  doc.fillColor("#0369a1").font(fBold).fontSize(6.8).text(
-    "Tip: Send 0 anytime for Quick Menu.",
-    rightX + 10,
-    midY + midH - 14,
-    { width: rightW - 20, lineBreak: false }
+  // Highlighted Tip Box inside Right Card
+  const tipBoxY = midY + midH - 25;
+  drawBox(doc, rightX + 12, tipBoxY, rightW - 24, 17, { radius: 4, fill: "#efe7d0", stroke: "#d2bc84", lineWidth: 0.7 });
+  drawMixedParagraph(
+    doc,
+    `Tip: Send **0** anytime for Quick Menu.`,
+    rightX + 18,
+    tipBoxY + 4.5,
+    { width: rightW - 36, fontSize: 7.0, color: "#0f172a", hasDeva: false, hasLatin }
   );
 
+  // App Download Box (English)
   if (!skipAppDownloadPromo) {
-    const appBoxY = midY + midH + 6;
-    drawBox(doc, cardX + 8, appBoxY, cardW - 16, 58, { radius: 5, fill: "#ecfdf5", stroke: "#34d399", lineWidth: 0.75 });
-    const textW = appQrBuf ? cardW - 86 : cardW - 32;
+    const appBoxY = midY + midH + 8; // 281
+    const appBoxH = 58;
+    drawVerticalGradientRect(padX, appBoxY, innerW, appBoxH, "#f7f3e7", "#f0ead8", 6);
+    drawBox(doc, padX, appBoxY, innerW, appBoxH, { radius: 6, stroke: "#d6c294", lineWidth: 0.8 });
+    const textW = appQrBuf ? innerW - 82 : innerW - 28;
+    drawPhoneIcon(padX + 16, appBoxY + 13);
     drawMixedParagraph(
       doc,
       `**Download the School+ App & Message Reading Facility:**`,
-      cardX + 16,
-      appBoxY + 6,
-      { width: textW, fontSize: 7.7, color: "#065f46", hasDeva: false, hasLatin }
+      padX + 27,
+      appBoxY + 8,
+      { width: textW - 12, fontSize: 8.1, color: "#0f172a", hasDeva: false, hasLatin }
     );
     drawMixedParagraph(
       doc,
-      `Trouble reading messages? **NSTA AI** reads messages aloud in the **School+** App! Create your account & link your child by scanning their **Student Digital ID Card QR code**.  Download: **${appUrl}**`,
-      cardX + 16,
-      appBoxY + 19,
-      { width: textW, fontSize: 7.05, color: "#064e3b", lineGap: 1.4, hasDeva: false, hasLatin }
+      `Trouble reading messages? **NSTA AI** reads messages aloud in the **School+** App! Create your account & link your child by scanning their **Student Digital ID Card QR code**. Download: **${appUrl}**`,
+      padX + 12,
+      appBoxY + 23,
+      { width: textW, fontSize: 7.2, color: "#334155", lineGap: 1.5, hasDeva: false, hasLatin }
     );
     if (appQrBuf) {
-      const qrX = cardX + cardW - 64;
-      drawBox(doc, qrX, appBoxY + 4, 48, 50, { radius: 4, fill: "#ffffff", stroke: "#10b981", lineWidth: 0.6 });
-      doc.image(appQrBuf, qrX + 4, appBoxY + 5, { width: 40, height: 40 });
-      doc.fillColor("#065f46").font(fBold).fontSize(5.4).text("SCAN APP", qrX, appBoxY + 46, {
-        width: 48,
-        align: "center",
-        lineBreak: false,
-      });
+      drawFramedAppQr(padX + innerW - 56, appBoxY + 4, 44);
     }
   }
 
-  drawWelcomeFooter(topCardY + cardH - 62, false);
+  drawWelcomeFooter(350, false);
 
   // ==================== MIDDLE PAPER CUT LINE ====================
-  const cutY = 420;
-  drawScissorMark(20, cutY);
+  drawScissorMark(14, cutY, false);
+  drawScissorMark(pageWidth - 14, cutY, true);
   doc.save();
-  doc.strokeColor("#64748b").lineWidth(0.9).dash(5, { space: 4 });
-  doc.moveTo(36, cutY).lineTo(pageWidth - 20, cutY).stroke();
+  doc.strokeColor("#475569").lineWidth(0.95).dash(5, { space: 4 });
+  doc.moveTo(30, cutY).lineTo(pageWidth - 30, cutY).stroke();
   doc.undash();
   doc.restore();
-  drawBox(doc, pageWidth / 2 - 82, cutY - 8, 164, 16, { radius: 4, fill: "#ffffff", stroke: "#94a3b8", lineWidth: 0.6 });
+  drawBox(doc, pageWidth / 2 - 74, cutY - 8, 148, 16, { radius: 4, fill: "#ffffff", stroke: "#cbd5e1", lineWidth: 0.6 });
   if (hasDeva) {
-    drawMixedParagraph(doc, "CUT HERE  |  **यहाँ से काटें**", pageWidth / 2 - 82, cutY - 4.5, {
-      width: 164,
+    drawMixedParagraph(doc, "CUT HERE  |  **यहाँ से काटें**", pageWidth / 2 - 74, cutY - 4.4, {
+      width: 148,
       fontSize: 7.1,
-      color: "#334155",
+      color: "#1e293b",
       align: "center",
       hasDeva,
       hasLatin,
     });
   } else {
-    doc.fillColor("#334155").font(fBold).fontSize(7.2).text("CUT HERE", pageWidth / 2 - 82, cutY - 4, {
-      width: 164,
+    doc.fillColor("#1e293b").font(fBold).fontSize(7.1).text("CUT HERE", pageWidth / 2 - 74, cutY - 4, {
+      width: 148,
       align: "center",
       lineBreak: false,
     });
   }
 
   // ==================== 2. BOTTOM HALF: HINDI WELCOME LETTER ====================
-  drawBox(doc, cardX, bottomCardY, cardW, cardH, { radius: 8, fill: "#ffffff", stroke: "#064e3b", lineWidth: 1.3 });
-  drawBox(doc, cardX + 2, bottomCardY + 2, cardW - 4, 46, { radius: 6, fill: "#064e3b" });
-  drawBox(doc, cardX + 2, bottomCardY + 46, cardW - 4, 2.5, { fill: "#d97706" });
-
-  if (schoolLogoBuf) {
-    try {
-      drawBox(doc, cardX + 10, bottomCardY + 7, 36, 36, { radius: 6, fill: "#ffffff", stroke: "#fde68a", lineWidth: 0.8 });
-      doc.image(schoolLogoBuf, cardX + 12, bottomCardY + 9, { fit: [32, 32], align: "center", valign: "center" });
-    } catch {
-      // skip if invalid logo
-    }
-  }
-  const botTitleX = schoolLogoBuf ? cardX + 54 : cardX + 14;
-  if (hasDeva) {
-    drawMixedParagraph(
-      doc,
-      `**लाइफ मेकर पब्लिक स्कूल की ओर से स्वागत पत्र**`,
-      botTitleX,
-      bottomCardY + 8,
-      { width: 390, fontSize: 10.6, color: "#fde68a", hasDeva, hasLatin }
-    );
-    drawMixedParagraph(
-      doc,
-      `${schoolName}  |  स्वागत है 2027  |  व्हाट्सएप डेस्क: **${cleanOwner}**`,
-      botTitleX,
-      bottomCardY + 26,
-      { width: 390, fontSize: 7.4, color: "#d1fae5", hasDeva, hasLatin }
-    );
-  } else {
-    doc.fillColor("#fde68a").font(fBold).fontSize(10.6).text(
-      `WELCOME LETTER FROM ${schoolName.toUpperCase()}`,
-      botTitleX,
-      bottomCardY + 10,
-      { width: 390, lineBreak: false }
-    );
-  }
-  drawBox(doc, cardX + cardW - 96, bottomCardY + 12, 86, 22, { radius: 4, fill: "#fef3c7", stroke: "#f59e0b", lineWidth: 0.6 });
-  doc.fillColor("#92400e").font(fBold).fontSize(7.2).text("WELCOME TO 2027", cardX + cardW - 96, bottomCardY + 19, {
-    width: 86,
-    align: "center",
-    lineBreak: false,
-  });
+  const botTopY = 425;
+  drawVerticalGradientRect(0, botTopY, pageWidth, pageHeight - botTopY, "#e8ecf2", "#d4dae3", 0);
+  drawHorizontalNavyHeader(botTopY, 54, true);
 
   // Greeting & Announcement Box (Hindi)
-  const hAnnY = bottomCardY + 54;
-  drawBox(doc, cardX + 8, hAnnY, cardW - 16, 58, { radius: 5, fill: "#fffbeb", stroke: "#f59e0b", lineWidth: 0.8 });
+  const hAnnY = botTopY + 67; // 492
+  const hAnnH = 58;
+  drawVerticalGradientRect(padX, hAnnY, innerW, hAnnH, "#fcfaf4", "#f1eee6", 6);
+  drawBox(doc, padX, hAnnY, innerW, hAnnH, { radius: 6, stroke: "#d7c395", lineWidth: 0.85 });
   if (hasDeva) {
     drawMixedParagraph(
       doc,
       `**सुप्रभात${parentName ? `, ${parentName} जी` : ""}! ${schoolName} में आपका हार्दिक स्वागत है!**`,
-      cardX + 16,
-      hAnnY + 5,
-      { width: cardW - 32, fontSize: 8.1, color: "#0f172a", hasDeva, hasLatin }
+      padX + 12,
+      hAnnY + 6,
+      { width: innerW - 24, fontSize: 9.0, color: "#0f172a", hasDeva, hasLatin }
     );
     drawMixedParagraph(
       doc,
       `**महत्वपूर्ण सूचना - 1 जनवरी 2027:** **1 जनवरी 2027** से इस व्हाट्सएप अकाउंट पर **NSTA AI** आधिकारिक रूप से उपलब्ध है! जब भी **${cleanOwner}** उपलब्ध नहीं होंगे, मैं तुरंत आपकी सहायता करूँगा। विद्यालय से जुड़ी सभी जानकारी एवं सेवाएँ आप सीधे इस व्हाट्सएप चैट से प्राप्त कर सकते हैं।`,
-      cardX + 16,
-      hAnnY + 19,
-      { width: cardW - 32, fontSize: 7.25, color: "#1e293b", lineGap: 1.4, hasDeva, hasLatin }
+      padX + 12,
+      hAnnY + 23,
+      { width: innerW - 24, fontSize: 7.25, color: "#1e293b", lineGap: 1.4, hasDeva, hasLatin }
     );
   }
 
   // Middle Columns (Hindi)
-  const hMidY = hAnnY + 64;
-  const hMidH = skipAppDownloadPromo ? 202 : 138;
-  drawBox(doc, cardX + 8, hMidY, leftW, hMidH, { radius: 5, fill: "#f8fafc", stroke: "#cbd5e1", lineWidth: 0.7 });
+  const hMidY = hAnnY + hAnnH + 8; // 558
+  const hMidH = skipAppDownloadPromo ? 202 : 140;
+  drawBox(doc, padX, hMidY, leftW, hMidH, { radius: 6, fill: "#ffffff", stroke: "#d5cab4", lineWidth: 0.8 });
+  drawPeopleIcon(padX + 17, hMidY + 14);
   if (hasDeva) {
-    drawMixedParagraph(doc, "**मैं आपकी क्या-क्या सहायता कर सकता हूँ?**", cardX + 16, hMidY + 6, {
-      width: leftW - 16,
-      fontSize: 8,
-      color: "#064e3b",
+    drawMixedParagraph(doc, "**मैं आपकी क्या-क्या सहायता कर सकता हूँ?**", padX + 29, hMidY + 8, {
+      width: leftW - 36,
+      fontSize: 8.5,
+      color: "#0f172a",
       hasDeva,
       hasLatin,
     });
     const hiBullets = [
-      "- नया प्रवेश (New Admission) एवं प्रवेश जानकारी",
-      "- मासिक शुल्क (Monthly Fee) व शुल्क सूचना",
-      "- तुरंत शुल्क पर्ची (Fee Slip) व भुगतान रसीद (PDF)",
-      "- प्रवेश पत्र (Admit Card) व पहचान पत्र (ID Card PDF)",
-      "- अंकपत्र (Marksheet) एवं परीक्षा परिणाम (Result)",
-      "- छात्र उपस्थिति (Attendance) व गृहकार्य (Homework)",
-      "- विद्यालय बस मार्ग (Bus Routes) एवं अन्य जानकारी",
+      "नया प्रवेश (New Admission) एवं प्रवेश जानकारी",
+      "मासिक शुल्क (Monthly Fee) व शुल्क सूचना",
+      "तुरंत शुल्क पर्ची (Fee Slip) व भुगतान रसीद (PDF)",
+      "प्रवेश पत्र (Admit Card) व पहचान पत्र (ID Card PDF)",
+      "अंकपत्र (Marksheet) एवं परीक्षा परिणाम (Result)",
+      "छात्र उपस्थिति (Attendance) व गृहकार्य (Homework)",
+      "विद्यालय बस मार्ग (Bus Routes) एवं अन्य जानकारी",
     ];
-    drawMixedParagraph(doc, hiBullets.join("\n"), cardX + 16, hMidY + 21, {
-      width: leftW - 16,
-      fontSize: skipAppDownloadPromo ? 7.6 : 7.05,
-      color: "#334155",
-      lineGap: skipAppDownloadPromo ? 3.5 : 1.75,
-      hasDeva,
-      hasLatin,
+    const hiBulletStep = skipAppDownloadPromo ? 20 : 14.2;
+    hiBullets.forEach((lineText, idx) => {
+      const by = hMidY + 27 + idx * hiBulletStep;
+      doc.save();
+      doc.fillColor("#c99c3c").circle(padX + 16, by + 3.8, 1.8).fill();
+      doc.restore();
+      drawMixedParagraph(doc, lineText, padX + 23, by, {
+        width: leftW - 30,
+        fontSize: skipAppDownloadPromo ? 7.6 : 7.05,
+        color: "#334155",
+        hasDeva,
+        hasLatin,
+      });
     });
   }
 
-  drawBox(doc, rightX, hMidY, rightW, hMidH, { radius: 5, fill: "#f0f9ff", stroke: "#7dd3fc", lineWidth: 0.7 });
+  drawBox(doc, rightX, hMidY, rightW, hMidH, { radius: 6, fill: "#ffffff", stroke: "#d5cab4", lineWidth: 0.8 });
+  drawChatBubbleIcon(rightX + 17, hMidY + 14);
   if (hasDeva) {
-    drawMixedParagraph(doc, `**सीधे ${cleanOwner} से बात करनी है?**`, rightX + 10, hMidY + 6, {
-      width: rightW - 20,
-      fontSize: 7.9,
-      color: "#0369a1",
+    drawMixedParagraph(doc, `**सीधे ${cleanOwner} से बात करनी है?**`, rightX + 29, hMidY + 8, {
+      width: rightW - 38,
+      fontSize: 8.3,
+      color: "#0f172a",
       hasDeva,
       hasLatin,
     });
     drawMixedParagraph(
       doc,
       `बस **"Sir se baat"** या **"Stop AI"** लिखकर भेजें।\n\nइस चैट में AI उत्तर **24 घंटे** के लिए रुक जाएगा ताकि आप सीधे **${cleanOwner}** से बात कर सकें।\n\nAI को कभी भी फिर से चालू करने के लिए **#on** भेजें।`,
-      rightX + 10,
-      hMidY + 22,
-      { width: rightW - 20, fontSize: skipAppDownloadPromo ? 7.5 : 7, color: "#0f172a", lineGap: skipAppDownloadPromo ? 2.4 : 1.45, hasDeva, hasLatin }
+      rightX + 12,
+      hMidY + 27,
+      {
+        width: rightW - 24,
+        fontSize: skipAppDownloadPromo ? 7.5 : 7.05,
+        color: "#1e293b",
+        lineGap: skipAppDownloadPromo ? 2.6 : 1.5,
+        hasDeva,
+        hasLatin,
+      }
     );
-    drawMixedParagraph(doc, `मेनू के लिए चैट में **0** भेजें।`, rightX + 10, hMidY + hMidH - 15, {
-      width: rightW - 20,
-      fontSize: 6.7,
-      color: "#0369a1",
+    const hTipBoxY = hMidY + hMidH - 25;
+    drawBox(doc, rightX + 12, hTipBoxY, rightW - 24, 17, { radius: 4, fill: "#efe7d0", stroke: "#d2bc84", lineWidth: 0.7 });
+    drawMixedParagraph(doc, `मेनू के लिए चैट में **0** भेजें।`, rightX + 18, hTipBoxY + 4.2, {
+      width: rightW - 36,
+      fontSize: 6.9,
+      color: "#0f172a",
       hasDeva,
       hasLatin,
     });
   }
 
   if (!skipAppDownloadPromo) {
-    const hAppBoxY = hMidY + hMidH + 6;
-    drawBox(doc, cardX + 8, hAppBoxY, cardW - 16, 58, { radius: 5, fill: "#ecfdf5", stroke: "#34d399", lineWidth: 0.75 });
-    const textW = appQrBuf ? cardW - 86 : cardW - 32;
+    const hAppBoxY = hMidY + hMidH + 8; // 706
+    const hAppBoxH = 58;
+    drawVerticalGradientRect(padX, hAppBoxY, innerW, hAppBoxH, "#f7f3e7", "#ece6d6", 6);
+    drawBox(doc, padX, hAppBoxY, innerW, hAppBoxH, { radius: 6, stroke: "#d6c294", lineWidth: 0.8 });
+    const textW = appQrBuf ? innerW - 82 : innerW - 28;
+    drawPhoneIcon(padX + 16, hAppBoxY + 13);
     if (hasDeva) {
       drawMixedParagraph(
         doc,
         `**School+ ऐप डाउनलोड और संदेश सुनने की सुविधा:**`,
-        cardX + 16,
-        hAppBoxY + 5,
-        { width: textW, fontSize: 7.6, color: "#065f46", hasDeva, hasLatin }
+        padX + 27,
+        hAppBoxY + 7.5,
+        { width: textW - 12, fontSize: 7.9, color: "#0f172a", hasDeva, hasLatin }
       );
       drawMixedParagraph(
         doc,
-        `संदेश पढ़ने में दिक्कत हो रही है? **School+** ऐप में **NSTA AI** संदेश पढ़कर सुनाता है! अपना खाता बनाएँ और छात्र के **डिजिटल ID कार्ड** का QR स्कैन करके बच्चे को जोड़ें।  लिंक: **${appUrl}**`,
-        cardX + 16,
-        hAppBoxY + 18,
-        { width: textW, fontSize: 6.95, color: "#064e3b", lineGap: 1.3, hasDeva, hasLatin }
+        `संदेश पढ़ने में दिक्कत हो रही है? **School+** ऐप में **NSTA AI** संदेश पढ़कर सुनाता है! अपना खाता बनाएँ और छात्र के **डिजिटल ID कार्ड** का QR स्कैन करके बच्चे को जोड़ें। लिंक: **${appUrl}**`,
+        padX + 12,
+        hAppBoxY + 22,
+        { width: textW, fontSize: 6.95, color: "#334155", lineGap: 1.4, hasDeva, hasLatin }
       );
     }
     if (appQrBuf) {
-      const qrX = cardX + cardW - 64;
-      drawBox(doc, qrX, hAppBoxY + 4, 48, 50, { radius: 4, fill: "#ffffff", stroke: "#10b981", lineWidth: 0.6 });
-      doc.image(appQrBuf, qrX + 4, hAppBoxY + 5, { width: 40, height: 40 });
-      doc.fillColor("#065f46").font(fBold).fontSize(5.4).text("SCAN APP", qrX, hAppBoxY + 46, {
-        width: 48,
-        align: "center",
-        lineBreak: false,
-      });
+      drawFramedAppQr(padX + innerW - 56, hAppBoxY + 4, 44);
     }
   }
 
-  drawWelcomeFooter(bottomCardY + cardH - 62, true);
+  drawWelcomeFooter(773, true);
 
   return pdfHandle.finalize();
 }

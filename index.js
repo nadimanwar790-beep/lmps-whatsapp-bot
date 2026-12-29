@@ -9866,18 +9866,39 @@ async function startWhatsAppSlot(slotId) {
             const nowMs = Date.now();
             welcomePdf2027SentAt.set(chatKey, nowMs);
             firstIntroSentAt.set(chatKey, nowMs);
+            const sendFollowupMenu = liveConfig.autoMenuOnHi !== false;
+            if (sendFollowupMenu) {
+              chatMenuActiveAt.set(chatKey, nowMs);
+              lastAutoMenuSentAt.set(chatKey, nowMs);
+            }
             scheduleChatStatePersist();
             await sendWelcomePdfAndTrack(verifiedBannerPrefix);
-            recordChatHistoryTurn(chatKey, incomingText, "Sent Welcome Letter 2027 PDF (English & Hindi)");
-            recordChatLog({
-              slotId,
-              phone: senderPhone10,
-              senderName: parentMatch?.parentName || senderName,
-              senderType,
-              queryType: "WELCOME_PDF",
-              incomingText,
-              replyPreview: "Sent Welcome Letter 2027 PDF (English & Hindi)",
-            });
+            if (sendFollowupMenu) {
+              await new Promise((r) => setTimeout(r, 1400));
+              const menuMsg = buildMainMenuText(isRegisteredParent, parentMatch);
+              await sendAndTrack(menuMsg);
+              recordChatHistoryTurn(chatKey, incomingText, `Sent Welcome Letter 2027 PDF + Next-Message Quick Menu`);
+              recordChatLog({
+                slotId,
+                phone: senderPhone10,
+                senderName: parentMatch?.parentName || senderName,
+                senderType,
+                queryType: "WELCOME_PDF_AND_MENU",
+                incomingText,
+                replyPreview: "Sent Welcome Letter 2027 PDF + Quick Menu (Next Message)",
+              });
+            } else {
+              recordChatHistoryTurn(chatKey, incomingText, "Sent Welcome Letter 2027 PDF (English & Hindi)");
+              recordChatLog({
+                slotId,
+                phone: senderPhone10,
+                senderName: parentMatch?.parentName || senderName,
+                senderType,
+                queryType: "WELCOME_PDF",
+                incomingText,
+                replyPreview: "Sent Welcome Letter 2027 PDF (English & Hindi)",
+              });
+            }
             continue;
           }
 
