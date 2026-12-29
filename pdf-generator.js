@@ -1986,8 +1986,12 @@ async function generateWelcomeLetterPdfBuffer({
   const schoolAddress = toPdfSafeText(schoolVars.address || "Official Digital Campus", "Official Digital Campus");
   const schoolPhone = toPdfSafeText(schoolVars.contact || "", "");
   const cleanOwner = toPdfSafeText(ownerName || "Sir", "Sir");
-  const directorDisplay = toPdfSafeText(schoolVars.directorName || "Md. Ehsan Sir", "Md. Ehsan Sir");
-  const principalDisplay = toPdfSafeText(schoolVars.principalName || "Shahid Khan Sir", "Shahid Khan Sir");
+  const rawDirName = String(schoolVars.directorName || "").trim();
+  const rawPrinName = String(schoolVars.principalName || "").trim();
+  const cleanDirInput = /^(director(?:\s*sir)?)$/i.test(rawDirName) ? "" : rawDirName;
+  const cleanPrinInput = /^(principal(?:\s*sir)?)$/i.test(rawPrinName) ? "" : rawPrinName;
+  const directorDisplay = toPdfSafeText(cleanDirInput || "Ehsan Sir", "Ehsan Sir");
+  const principalDisplay = toPdfSafeText(cleanPrinInput || "Shahid Khan Sir", "Shahid Khan Sir");
   const appUrl = String(schoolVars.appDownloadUrl || schoolVars.portalUrl || "https://lmps27.vercel.app").trim();
   const parentName = isRegisteredParent && parentMatch?.parentName ? toPdfSafeText(parentMatch.parentName, "") : "";
 

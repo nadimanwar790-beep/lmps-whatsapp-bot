@@ -582,6 +582,7 @@ const chatHistoryMap = new Map(); // chatKey -> Array<{ role, text }>
 const chatMenuActiveAt = new Map(); // chatKey -> epochMs
 const lastAutoMenuSentAt = new Map(); // chatKey -> epochMs (24h auto-menu gate)
 const firstIntroSentAt = new Map(); // chatKey -> epochMs (once-per-chat NSTA AI intro before menu)
+const welcomePdf2027SentAt = new Map(); // chatKey -> epochMs (once-per-30d 2027 Welcome Letter PDF)
 let chatStateLoadedFromCloud = false;
 let chatStateFlushTimer = null;
 const lastBotReplyAt = new Map(); // chatKey -> epochMs
@@ -996,9 +997,15 @@ function getSchoolInfoVars() {
     tagline: String(syncedSchoolMeta.tagline || "").trim(),
     logoUrl: String(syncedSchoolMeta.logoUrl || liveConfig.schoolLogoUrl || "").trim(),
     affiliation: String(syncedSchoolMeta.affiliation || liveConfig.schoolAffiliation || "").trim(),
-    principalName: String(syncedSchoolMeta.principalName || liveConfig.principalName || "Principal").trim(),
+    principalName: (() => {
+      const raw = String(syncedSchoolMeta.principalName || liveConfig.principalName || "").trim();
+      return !raw || /^(principal(?:\s*sir)?)$/i.test(raw) ? "Shahid Khan Sir" : raw;
+    })(),
     principalSignatureUrl: String(syncedSchoolMeta.principalSignatureUrl || liveConfig.principalSignatureUrl || "").trim(),
-    directorName: String(syncedSchoolMeta.directorName || "Director").trim(),
+    directorName: (() => {
+      const raw = String(syncedSchoolMeta.directorName || "").trim();
+      return !raw || /^(director(?:\s*sir)?)$/i.test(raw) ? "Ehsan Sir" : raw;
+    })(),
     directorSignatureUrl: String(syncedSchoolMeta.directorSignatureUrl || "").trim(),
     managerName: String(syncedSchoolMeta.managerName || "Manager").trim(),
     managerSignatureUrl: String(syncedSchoolMeta.managerSignatureUrl || "").trim(),
@@ -5406,6 +5413,14 @@ function scheduleChatStatePersist() {
           iCount += 1;
         }
       }
+      const welcomePdfObj = {};
+      let wpCount = 0;
+      for (const [k, atMs] of welcomePdf2027SentAt.entries()) {
+        if (now - atMs < 30 * 24 * 60 * 60 * 1000 && wpCount < 800) {
+          welcomePdfObj[k] = atMs;
+          wpCount += 1;
+        }
+      }
       const statePath = `schools/${SCHOOL_ID}/whatsapp_bot_state/main`;
       await supabase.from("kv_documents").upsert(
         {
@@ -5419,6 +5434,7 @@ function scheduleChatStatePersist() {
             humanPausedUntil: pausedObj,
             lastAutoMenuSentAt: menuObj,
             firstIntroSentAt: introObj,
+            welcomePdf2027SentAt: welcomePdfObj,
             updatedAt: new Date().toISOString(),
           },
           updated_at: new Date().toISOString(),
@@ -6364,6 +6380,13 @@ async function refreshSchoolConfigFromSupabase() {
         const n = Number(atMs || 0);
         if (n > 0 && now - n < 30 * 24 * 60 * 60 * 1000 && !firstIntroSentAt.has(k)) {
           firstIntroSentAt.set(k, n);
+        }
+      }
+      const savedWelcomePdfs = stateRes.data.data.welcomePdf2027SentAt || {};
+      for (const [k, atMs] of Object.entries(savedWelcomePdfs)) {
+        const n = Number(atMs || 0);
+        if (n > 0 && now - n < 30 * 24 * 60 * 60 * 1000 && !welcomePdf2027SentAt.has(k)) {
+          welcomePdf2027SentAt.set(k, n);
         }
       }
     } else if (!chatStateLoadedFromCloud && stateRes) {
@@ -9832,8 +9855,34 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 9: Greeting / Menu Request ("0"/"Menu" anytime; Greeting sends Menu once per 24h;
-          // also sends Menu first on initial generic non-school openers so user sees Menu options first)
+          // Rule 8b: Explicit "Welcome Letter / Swagat Patra / Welcome PDF" request (works for everyone, zero 3-match needed)
+          const welcomeReqClean = String(effectiveIncomingText || "").toLowerCase().trim();
+          const isExplicitWelcomeLetterRequest =
+            /\b(?:welcome\s*(?:letter|leter|latter|pdf|notice|card|msg|message)|swagat\s*(?:patra|letter|pdf)|welcome\s*to\s*2027|2027\s*(?:welcome\s*)?(?:letter|pdf|announcement))\b/i.test(
+              welcomeReqClean
+            ) ||
+            /^(?:welcome|swagat)\s*(?:pdf|letter|bhejo|bhej\s*do|send|chahiye|de\s*do|dijiye)$/i.test(welcomeReqClean);
+          if (isExplicitWelcomeLetterRequest) {
+            const nowMs = Date.now();
+            welcomePdf2027SentAt.set(chatKey, nowMs);
+            firstIntroSentAt.set(chatKey, nowMs);
+            scheduleChatStatePersist();
+            await sendWelcomePdfAndTrack(verifiedBannerPrefix);
+            recordChatHistoryTurn(chatKey, incomingText, "Sent Welcome Letter 2027 PDF (English & Hindi)");
+            recordChatLog({
+              slotId,
+              phone: senderPhone10,
+              senderName: parentMatch?.parentName || senderName,
+              senderType,
+              queryType: "WELCOME_PDF",
+              incomingText,
+              replyPreview: "Sent Welcome Letter 2027 PDF (English & Hindi)",
+            });
+            continue;
+          }
+
+          // Rule 9: Greeting / Menu Request ("0"/"Menu" anytime; Greeting sends Welcome PDF FIRST before Menu,
+          // and auto-sends Menu once per 24h; also sends Welcome PDF + Menu on first generic non-school openers)
           const menuAgeSince24hMs = Date.now() - (lastAutoMenuSentAt.get(chatKey) || 0);
           const canSendAutoMenuIn24h = menuAgeSince24hMs >= 24 * 60 * 60 * 1000;
           const hasRecentBotConversationForMenu =
@@ -9850,15 +9899,16 @@ async function startWhatsAppSlot(slotId) {
           if (isGreetingOrMenuCommand(effectiveIncomingText)) {
             awaitingFeeClassMap.delete(chatKey);
             awaitingLeadCapture.delete(chatKey);
-            if (isExplicitMenuCommand(effectiveIncomingText) || (liveConfig.autoMenuOnHi && canSendAutoMenuIn24h)) {
-              const nowMs = Date.now();
+            const nowMs = Date.now();
+            const lastWelcomePdfAt = welcomePdf2027SentAt.get(chatKey) || 0;
+            const shouldSendIntro =
+              liveConfig.firstIntroEnabled !== false &&
+              (!lastWelcomePdfAt || nowMs - lastWelcomePdfAt > 30 * 24 * 60 * 60 * 1000);
+            if (shouldSendIntro || isExplicitMenuCommand(effectiveIncomingText) || (liveConfig.autoMenuOnHi && canSendAutoMenuIn24h)) {
               chatMenuActiveAt.set(chatKey, nowMs);
               lastAutoMenuSentAt.set(chatKey, nowMs);
-              const lastIntroAt = firstIntroSentAt.get(chatKey) || 0;
-              const shouldSendIntro =
-                liveConfig.firstIntroEnabled !== false &&
-                (!lastIntroAt || nowMs - lastIntroAt > 30 * 24 * 60 * 60 * 1000);
               if (shouldSendIntro) {
+                welcomePdf2027SentAt.set(chatKey, nowMs);
                 firstIntroSentAt.set(chatKey, nowMs);
               }
               scheduleChatStatePersist();
@@ -9892,11 +9942,12 @@ async function startWhatsAppSlot(slotId) {
             const nowMs = Date.now();
             chatMenuActiveAt.set(chatKey, nowMs);
             lastAutoMenuSentAt.set(chatKey, nowMs);
-            const lastIntroAt = firstIntroSentAt.get(chatKey) || 0;
+            const lastWelcomePdfAt = welcomePdf2027SentAt.get(chatKey) || 0;
             const shouldSendIntro =
               liveConfig.firstIntroEnabled !== false &&
-              (!lastIntroAt || nowMs - lastIntroAt > 30 * 24 * 60 * 60 * 1000);
+              (!lastWelcomePdfAt || nowMs - lastWelcomePdfAt > 30 * 24 * 60 * 60 * 1000);
             if (shouldSendIntro) {
+              welcomePdf2027SentAt.set(chatKey, nowMs);
               firstIntroSentAt.set(chatKey, nowMs);
             }
             scheduleChatStatePersist();
