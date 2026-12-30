@@ -219,6 +219,27 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "subject",
   "document",
   "documents",
+  "docoment",
+  "docoments",
+  "dokoment",
+  "pdf",
+  "slip",
+  "feeslip",
+  "feesslip",
+  "parchi",
+  "receipt",
+  "recipt",
+  "reciept",
+  "raseed",
+  "rashid",
+  "kagaj",
+  "kaagaj",
+  "kagaz",
+  "bonafide",
+  "bonafied",
+  "admit card",
+  "admitcard",
+  "hall ticket",
   "birth",
   "aadhar",
   "aadhaar",
@@ -483,7 +504,7 @@ let liveConfig = {
     2: { enabled: true, label: String(process.env.SLOT2_LABEL || "Number 2 (Ehsan Sir)"), ownerName: "Ehsan Sir", phone: "9525400122", hasAdminPower: true },
     3: { enabled: true, label: String(process.env.SLOT3_LABEL || "Number 3 (Shahid Sir)"), ownerName: "Shahid Sir", phone: "9835763641", hasAdminPower: true },
     4: { enabled: true, label: String(process.env.SLOT4_LABEL || "Number 4 (Admin)"), ownerName: "Admin", phone: "", hasAdminPower: true },
-    5: { enabled: process.env.SLOT5_ENABLED === "true", label: String(process.env.SLOT5_LABEL || "Number 5 (Extra Teacher)"), ownerName: "", phone: "", hasAdminPower: false },
+    5: { enabled: process.env.SLOT5_ENABLED !== "false", label: String(process.env.SLOT5_LABEL || "Number 5 (Staff / Office)"), ownerName: "Staff 5", phone: "", hasAdminPower: true },
   },
 };
 
@@ -564,10 +585,62 @@ function createInitialSlotState(slotId) {
     lastStatusCode: null,
     repliedCount: 0,
     voiceCount: 0,
+    consecutive405Count: 0,
     starting: false,
     reconnectTimer: null,
     sock: null,
   };
+}
+
+// Track slots explicitly activated/paired locally so periodic Supabase sync never kills a slot mid-linking
+const locallyActivatedSlots = new Map(); // slotId -> expiresAtMs
+function markSlotLocallyActivated(slotId, ttlMs = 15 * 60 * 1000) {
+  locallyActivatedSlots.set(Number(slotId), Date.now() + ttlMs);
+  if (liveConfig.slots?.[slotId]) {
+    liveConfig.slots[slotId].enabled = true;
+  }
+}
+
+async function persistSlotActivationToSupabase(slotId, enabled = true) {
+  if (!supabase || !SCHOOL_ID) return;
+  try {
+    const cfgPath = `schools/${SCHOOL_ID}/whatsapp_bot_config/main`;
+    const { data: existingRow } = await supabase
+      .from("kv_documents")
+      .select("data")
+      .eq("path", cfgPath)
+      .maybeSingle();
+    const prevData = existingRow?.data && typeof existingRow.data === "object" ? existingRow.data : {};
+    const prevSlots = prevData.slots && typeof prevData.slots === "object" ? prevData.slots : {};
+    const key = String(slotId);
+    const curSlot = liveConfig.slots?.[slotId] || prevSlots[key] || { label: `Number ${slotId}` };
+    const nextSlots = {
+      ...prevSlots,
+      [key]: {
+        ...curSlot,
+        ...(prevSlots[key] || {}),
+        enabled: Boolean(enabled),
+      },
+    };
+    const nextData = {
+      ...prevData,
+      id: "main",
+      schoolId: SCHOOL_ID,
+      slots: nextSlots,
+      updatedAt: new Date().toISOString(),
+    };
+    await supabase.from("kv_documents").upsert(
+      {
+        path: cfgPath,
+        collection_path: `schools/${SCHOOL_ID}/whatsapp_bot_config`,
+        doc_id: "main",
+        school_id: SCHOOL_ID,
+        data: nextData,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "path" }
+    );
+  } catch {}
 }
 
 const slotStates = Object.fromEntries(
@@ -591,6 +664,7 @@ const awaitingFeeClassMap = new Map(); // chatKey -> { at: number }
 const pendingAltVerification = new Map(); // chatKey -> { at: number, originalQuery: string }
 const verifiedAltSessions = new Map(); // chatKey -> { expiresAt: number, parentName: string, students: Array, verifiedFromPhone10: string }
 const nonTextCooldownMap = new Map(); // chatKey -> epochMs
+const sessionUserTextsMap = new Map(); // chatKey -> { sessionStartedAt, lastActivityAt, lastNormalized, seen: Map<string, number> }
 const sirAlertCooldownMap = new Map(); // `${phone10}:${title}` -> epochMs
 const pendingStaffConfirmations = new Map(); // ticketId -> { id, slotId, visitorChatJid, visitorChatKey, visitorPhone10, visitorName, title, summary, recipients, status, resolvedBy, createdAt }
 let nextStaffConfirmTicketSeq = 11;
@@ -678,8 +752,141 @@ function looksLikeSchoolMessage(text) {
   const lower = String(text || "").toLowerCase().trim();
   if (!lower) return false;
   if (lower.includes("?")) return true;
-  if (/\b(fe|due|dues|fess|phis|paise|paisa|baki|bakaya|jama|hisab)\b/i.test(lower)) return true;
+  if (/\b(fe|due|dues|fess|phis|paise|paisa|baki|bakaya|jama|hisab|pdf|slip|rasid|parchi)\b/i.test(lower)) return true;
   return SCHOOL_TRIGGER_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
+function detectRequestedDocumentType(text = "") {
+  const lower = String(text || "").toLowerCase();
+  if (/\b(admission|admition|admsn|dakhila)\s*(?:fee\s*)?(?:receipt|recipt|resipt|reciept|rasid|raseed|rashid|slip|parchi)\b/i.test(lower)) {
+    return "admission_receipt";
+  }
+  if (/\b(id\s*card|i\s*card|identity\s*card|icard|student\s*card)\b/i.test(lower)) {
+    return "id_card";
+  }
+  if (/\b(marksheet|mark\s*sheet|markshit|marckshet|report\s*card|progress\s*report|result\s*card|marks\s*pdf|result\s*pdf)\b/i.test(lower)) {
+    return "marksheet";
+  }
+  if (/\b(bonafide|bona\s*fide|bonafied|bonafite|study\s*certificate|character\s*certificate|enrollment\s*certificate)\b/i.test(lower)) {
+    return "bonafide";
+  }
+  if (/\b(admit\s*card|admitcard|hall\s*ticket|exam\s*card|pravesh\s*patra)\b/i.test(lower)) {
+    return "admit_card";
+  }
+  if (/\b(demand\s*slip|dues\s*slip|baki\s*slip)\b/i.test(lower)) {
+    return "demand_slip";
+  }
+  if (/\b(?:receipt|recipt|resipt|reciept|rasid|raseed|rashid)\b/i.test(lower)) {
+    return "receipt";
+  }
+  if (/\b(all\s*doc(?:ument|oment)?s?|sab\s*doc(?:ument|oment)?s?|sara\s*doc(?:ument|oment)?s?|doc(?:ument|oment)s?|dokoment|kagaj|kaagaj|kagaz|certificate)\b/i.test(lower)) {
+    return "all_docs";
+  }
+  return "auto";
+}
+
+function hasExplicitPdfIntent(text = "", didJustVerify = false) {
+  const reqLower = String(text || "").toLowerCase().trim();
+  if (!reqLower) return false;
+  if (
+    /^(pdf|slip|fee\s*slip|fees\s*slip|demand\s*slip|feeslip|feesslip|receipt|recipt|resipt|reciept|rasid|raseed|rashid|receipt\s*pdf|id\s*card|i\s*card|icard|idcard|admit\s*card|admitcard|hall\s*ticket|marksheet|mark\s*sheet|markshit|marckshet|report\s*card|bonafide|bona\s*fide|bonafied|study\s*certificate|document|documents|docoment|docoments|dokoment|admission\s*(?:receipt|recipt|resipt|reciept|slip|rasid)|admition\s*(?:receipt|recipt|resipt|reciept|slip|rasid))$/i.test(
+      reqLower
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(fee\s*slip|fees\s*slip|feeslip|feesslip|demand\s*slip|fee\s*card|fee\s*(?:receipt|recipt|rasid|raseed|rashid|pdf)|fees\s*pdf|id\s*card|i\s*card|identity\s*card|icard|idcard|student\s*card|admit\s*card|admitcard|hall\s*ticket|marksheet|mark\s*sheet|markshit|marckshet|report\s*card|progress\s*report|bonafide|bona\s*fide|bonafied|study\s*certificate|character\s*certificate|(?:admission|admition|admsn|dakhila)\s*(?:fee\s*)?(?:receipt|recipt|resipt|reciept|rasid|raseed|rashid|slip|parchi))\b/i.test(
+      reqLower
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(pdf|slip|feeslip|parchi|rasid|raseed|rashid|receipt|recipt|resipt|reciept|document|documents|docoment|docoments|dokoment|kagaj|kaagaj|kagaz|certificate)\b/i.test(
+      reqLower
+    ) &&
+    /\b(bhej|bhejo|bhejdo|bhejna|bhejiye|bhejie|bhejwa|send|chahiye|chahie|chaiye|chahye|de\s*do|dedo|dijiye|dijie|dejiye|dena|do|download|nikal|nikalo|banake|dikhao|laao|lao|milega|milegi|mange|manga|krdo|kar\s*do|karo)\b/i.test(
+      reqLower
+    )
+  ) {
+    return true;
+  }
+  return Boolean(
+    didJustVerify &&
+      /\b(fee|fees|slip|feeslip|receipt|recipt|resipt|reciept|rasid|raseed|rashid|dues|baki|document|documents|docoment|dokoment|id\s*card|marksheet|bonafide|admit\s*card|pdf)\b/i.test(
+        reqLower
+      ) &&
+      !/\b(attendance|homework|timetable)\b/i.test(reqLower)
+  );
+}
+
+function isEmojiOrSymbolOnly(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  return !/[\p{L}\p{N}]/u.test(clean);
+}
+
+function normalizeRepeatTextKey(text) {
+  const rawWords = String(text || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+  if (rawWords.length === 0) return "";
+  const collapsed = [];
+  for (const w of rawWords) {
+    if (collapsed[collapsed.length - 1] !== w) collapsed.push(w);
+  }
+  return collapsed.join(" ").slice(0, 240);
+}
+
+function looksLikePrivatePersonalMessage(text) {
+  const clean = String(text || "").toLowerCase().trim();
+  if (!clean) return false;
+  if (looksLikeSchoolMessage(clean) || hasMatchedStudentNameInText(clean)) return false;
+  return /\b(i\s*love\s*u|i\s*love\s*you|love\s*u+|love\s*you+|luv\s*u+|luv\s*you+|miss\s*u+|miss\s*you+|jaan|janu|jaanu|babu|shona|baby|sweetheart|darling|husband|wife|girlfriend|boyfriend|gf|bf|kiss\s*(?:me|you)|hug\s*(?:me|you)|marry\s*me|pyaar\s*kart|pyar\s*kart|mohabbat|ishq|dil\s*se|kahan\s*ho\s*bhai|ghar\s*aa\s*jao|khana\s*khaya|so\s*gaye\s*kya|personal\s*kaam|udhar\s*paise)\b/i.test(
+    clean
+  );
+}
+
+function checkAndRecordSessionText(chatKey, incomingText, { isWhitelistedStaff = false } = {}) {
+  const raw = String(incomingText || "").trim();
+  if (!chatKey || !raw) return { duplicate: false };
+  // Never block staff # commands or YES/REJECT confirmation codes
+  if (isWhitelistedStaff && (/^#/.test(raw) || /^(yes|y|ok|okay|no|n|reject|confirm)\b/i.test(raw))) {
+    return { duplicate: false };
+  }
+  // Never block explicit AI resume command
+  if (/^(#on|\/on|#resume|#bot|start\s*ai|resume\s*ai|ai\s*on|ai\s*chalu)$/i.test(raw)) {
+    return { duplicate: false };
+  }
+  const norm = normalizeRepeatTextKey(raw);
+  if (!norm) return { duplicate: false };
+
+  const now = Date.now();
+  const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+  let state = sessionUserTextsMap.get(chatKey);
+  if (!state || now - state.lastActivityAt > SESSION_TTL_MS) {
+    state = { sessionStartedAt: now, lastActivityAt: now, lastNormalized: "", seen: new Map() };
+  }
+  state.lastActivityAt = now;
+
+  if (state.lastNormalized === norm || state.seen.has(norm)) {
+    sessionUserTextsMap.set(chatKey, state);
+    return { duplicate: true, reason: state.lastNormalized === norm ? "CONSECUTIVE_REPEAT" : "SESSION_REPEAT" };
+  }
+
+  state.lastNormalized = norm;
+  state.seen.set(norm, now);
+  if (state.seen.size > 120) {
+    const oldestKey = state.seen.keys().next().value;
+    if (oldestKey) state.seen.delete(oldestKey);
+  }
+  sessionUserTextsMap.set(chatKey, state);
+  return { duplicate: false };
 }
 
 function isAutomatedWhatsAppBusinessMessage(text) {
@@ -1017,7 +1224,12 @@ function getSchoolInfoVars() {
     strictPublishGate: syncedSchoolMeta.strictPublishGate !== false,
     discountSlabs: Array.isArray(syncedSchoolMeta.discountSlabs) ? syncedSchoolMeta.discountSlabs : null,
     portalUrl: liveConfig.portalUrl || "https://lmps27.vercel.app",
-    appDownloadUrl: String(liveConfig.appDownloadUrl || liveConfig.portalUrl || "https://lmps27.vercel.app").trim(),
+    appDownloadUrl: String(
+      liveConfig.appDownloadUrl ||
+        syncedSchoolMeta.appDownloadUrl ||
+        liveConfig.portalUrl ||
+        "https://lmps27.vercel.app"
+    ).trim(),
     locationUrl: String(liveConfig.schoolLocationUrl || "").trim(),
   };
 }
@@ -1711,7 +1923,7 @@ async function sweepOrphanedOutboxStorageFiles() {
  * temporarily to Supabase Storage, downloads it within <=15s, and returns a cleanup() callback
  * that deletes the file from Supabase right after WhatsApp delivery.
  */
-async function tryFetchOfficialAppDocumentPdf({ kid, docType, phone10 = "", maxWaitMs = 15000 }) {
+async function tryFetchOfficialAppDocumentPdf({ kid, docType, phone10 = "", maxWaitMs = 4000 }) {
   if (!supabase || !SCHOOL_ID || !kid?.id || !docType) return null;
   const reqDocPath = `schools/${SCHOOL_ID}/whatsapp_doc_requests/main`;
   const collectionPath = `schools/${SCHOOL_ID}/whatsapp_doc_requests`;
@@ -4843,6 +5055,14 @@ async function sendSirEscalationAlert({
   requireConfirmation = true,
 }) {
   if (liveConfig.enableAiActions === false) return null;
+  // Strict Privacy Shield: NEVER broadcast/forward personal or private messages to staff/other numbers
+  if (
+    /personal/i.test(String(title || "")) ||
+    looksLikePrivatePersonalMessage(summary) ||
+    looksLikePrivatePersonalMessage(title)
+  ) {
+    return null;
+  }
   const targets = collectStaffAlertTargets(fromPhone10);
   if (targets.length === 0) return null;
 
@@ -6164,20 +6384,31 @@ async function refreshSchoolConfigFromSupabase() {
       const nextSlots = {};
       for (const id of ALL_SLOT_IDS) {
         const key = String(id);
-        const defaultEnabled = id <= 4;
         const incomingSlot = d.slots?.[key];
+        const localActivateUntil = locallyActivatedSlots.get(id) || 0;
+        const isLocalActivateHold = localActivateUntil > Date.now();
+        const isLegacyDisabledSlot5 =
+          id === 5 &&
+          incomingSlot &&
+          incomingSlot.enabled === false &&
+          !String(incomingSlot.phone || "").trim() &&
+          !String(incomingSlot.ownerName || "").trim();
+        const resolvedEnabled = isLocalActivateHold
+          ? true
+          : isLegacyDisabledSlot5
+          ? true
+          : incomingSlot && typeof incomingSlot.enabled === "boolean"
+          ? incomingSlot.enabled
+          : (liveConfig.slots[id]?.enabled ?? true);
         nextSlots[id] = {
-          enabled:
-            incomingSlot && typeof incomingSlot.enabled === "boolean"
-              ? incomingSlot.enabled
-              : (liveConfig.slots[id]?.enabled ?? defaultEnabled),
+          enabled: resolvedEnabled,
           label: String(incomingSlot?.label || liveConfig.slots[id]?.label || `Number ${id}`),
           ownerName: String(incomingSlot?.ownerName ?? liveConfig.slots[id]?.ownerName ?? "").trim(),
           phone: normalizePhone10(incomingSlot?.phone || liveConfig.slots[id]?.phone || ""),
           hasAdminPower:
             incomingSlot && typeof incomingSlot.hasAdminPower === "boolean"
-              ? incomingSlot.hasAdminPower
-              : (liveConfig.slots[id]?.hasAdminPower ?? id <= 4),
+              ? (isLegacyDisabledSlot5 ? true : incomingSlot.hasAdminPower)
+              : (liveConfig.slots[id]?.hasAdminPower ?? true),
         };
       }
 
@@ -7242,6 +7473,7 @@ async function parseAndExecuteActionTag({
   senderType,
   parentMatch,
   isRegisteredParent,
+  incomingText = "",
 }) {
   const tagRegex = /\[\[ACTION_JSON:([\s\S]*?)\]\]/i;
   const match = String(rawReplyText || "").match(tagRegex);
@@ -7367,6 +7599,14 @@ async function parseAndExecuteActionTag({
   }
 
   if (actionType === "GATE_PASS" || actionType === "COMPLAINT" || actionType === "SIR_ALERT" || actionType === "LEAVE_APPLY") {
+    if (looksLikePrivatePersonalMessage(incomingText) || looksLikePrivatePersonalMessage(parsed.summary || parsed.reason || "")) {
+      const pause24hMs = 24 * 60 * 60 * 1000;
+      if (chatKey) {
+        humanPausedUntil.set(chatKey, Math.max(humanPausedUntil.get(chatKey) || 0, Date.now() + pause24hMs));
+        scheduleChatStatePersist();
+      }
+      return { cleanReply: "", actionExecuted: true, queryTag: "PERSONAL_PAUSED" };
+    }
     const mappedType =
       actionType === "GATE_PASS"
         ? "GATE_PASS"
@@ -7411,29 +7651,11 @@ async function parseAndExecuteActionTag({
     awaitingLeadCapture.delete(chatKey);
     scheduleChatStatePersist();
 
-    const sirNote = getActiveSirStatusNote();
-    let finalCleanReply =
-      cleanReply ||
-      `Yeh personal message lag raha hai 🙏 *NSTA AI* is chat me 24 ghante ke liye pause kar diya gaya hai — Sir free hote hi khud aapko reply karenge.`;
-    if (sirNote && !finalCleanReply.toLowerCase().includes(sirNote.slice(0, 18).toLowerCase())) {
-      finalCleanReply = `${finalCleanReply}\n\nℹ️ ${sirNote}`;
-    }
-
-    const summaryText = String(parsed.summary || parsed.reason || "Personal chat — AI 24h paused").slice(0, 260);
-    await sendSirEscalationAlert({
-      slotId,
-      fromPhone10: senderPhone10,
-      senderName: parentMatch?.parentName || senderName || "Contact",
-      senderType,
-      title: "Personal Msg (AI Paused)",
-      summary: summaryText,
-      visitorChatKey: chatKey,
-      requireConfirmation: false,
-    });
-    return { cleanReply: finalCleanReply, actionExecuted: true, queryTag: "PERSONAL_PAUSED" };
+    // Strict Privacy Rule: NEVER forward/escalate personal messages to other staff or members!
+    return { cleanReply: "", actionExecuted: true, queryTag: "PERSONAL_PAUSED" };
   }
 
-  if (actionType === "SEND_PDF" && isRegisteredParent && parentMatch) {
+  if (actionType === "SEND_PDF") {
     const dtMap = {
       ADMISSION_RECEIPT: "admission_receipt",
       FEE_RECEIPT: "receipt",
@@ -7445,12 +7667,57 @@ async function parseAndExecuteActionTag({
       ALL_DOCS: "all_docs",
     };
     const rawDt = String(parsed.docType || "").trim().toUpperCase();
+    const mappedDocType = dtMap[rawDt] || detectRequestedDocumentType(incomingText);
+
+    if (isRegisteredParent && parentMatch) {
+      return {
+        cleanReply: cleanReply || "",
+        actionExecuted: true,
+        queryTag: rawDt ? `ON_DEMAND_${rawDt}` : "ON_DEMAND_PDF",
+        requestPdfSlip: true,
+        requestPdfDocType: mappedDocType,
+        pdfParentMatch: parentMatch,
+      };
+    }
+
+    if (senderType === "STAFF") {
+      const staffQuery = [parsed.studentName, parsed.className, incomingText].filter(Boolean).join(" ");
+      const staffHits = searchStudentsForStaff({ query: staffQuery });
+      if (staffHits.length > 0) {
+        const picked = staffHits[0];
+        return {
+          cleanReply: cleanReply || "",
+          actionExecuted: true,
+          queryTag: rawDt ? `STAFF_${rawDt}` : "STAFF_PDF",
+          requestPdfSlip: true,
+          requestPdfDocType: mappedDocType,
+          pdfParentMatch: {
+            parentName: picked.fatherName || senderName || "Staff",
+            students: [picked],
+          },
+        };
+      }
+      const info = getSchoolInfoVars();
+      return {
+        cleanReply: `⚠️ *Student record match nahi hua* — kripya sahi *Student Naam + Class* likhein (jaise _Rahul class 5 fee slip_), taaki official PDF bhej saku.\n\nOffice: *${info.contact}*`,
+        actionExecuted: false,
+        queryTag: "STAFF_PDF_NO_MATCH",
+        requestPdfSlip: false,
+      };
+    }
+
+    // Unverified sender: NEVER send a false "bhej raha hu" message — ask for 3-match verification
+    const info = getSchoolInfoVars();
     return {
-      cleanReply: cleanReply || "",
-      actionExecuted: true,
-      queryTag: rawDt ? `ON_DEMAND_${rawDt}` : "ON_DEMAND_PDF",
-      requestPdfSlip: true,
-      requestPdfDocType: dtMap[rawDt] || "",
+      cleanReply:
+        `${getIstGreeting()}! 🙏 *${info.schoolName}*\n\n` +
+        `Official *PDF / Fee Slip / Document* bhejne ke liye suraksha verification zaroori hai। Kripya *Bachche ka Naam + Class* ke saath inme se koi *EK* jankari bhejein:\n` +
+        `• *Registered Mobile Number* (poora ya aakhiri 4 ank)\n` +
+        `• *Father Name (Pita ka Naam)*, ya *Roll Number*\n\n` +
+        `_Verify hote hi PDF turant yahin WhatsApp par bhej diya jayega._`,
+      actionExecuted: false,
+      queryTag: "PDF_NEEDS_VERIFY",
+      requestPdfSlip: false,
     };
   }
 
@@ -7644,16 +7911,59 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
     if (!rawReplyText) return { reply: fallbackReply, needsFollowup: false, queryTag: "AI_FALLBACK", geminiFailed: true };
 
     const latestCtx = resolveParentContext(chatKey, senderPhone10);
-    const { cleanReply, actionExecuted, queryTag, requestPdfSlip, requestPdfDocType } = await parseAndExecuteActionTag({
+    const activeParentForTag = latestCtx.parentMatch || parentMatch;
+    const isParentForTag = latestCtx.isRegisteredParent || isRegisteredParent;
+    let {
+      cleanReply,
+      actionExecuted,
+      queryTag,
+      requestPdfSlip,
+      requestPdfDocType,
+      pdfParentMatch,
+    } = await parseAndExecuteActionTag({
       slotId,
       chatKey,
       rawReplyText,
       senderPhone10,
       senderName,
       senderType,
-      parentMatch: latestCtx.parentMatch || parentMatch,
-      isRegisteredParent: latestCtx.isRegisteredParent || isRegisteredParent,
+      parentMatch: activeParentForTag,
+      isRegisteredParent: isParentForTag,
+      incomingText,
     });
+
+    if (queryTag === "PERSONAL_PAUSED") {
+      return { reply: "", needsFollowup: false, queryTag: "PERSONAL_PAUSED", requestPdfSlip: false, geminiFailed: false };
+    }
+
+    // Anti-hallucination guard: if Gemini claims "bhej raha hu / sending PDF" without emitting SEND_PDF tag
+    const replyPromisesPdf =
+      /(?:bhej\s*rah[aei]|bhej\s*diy[aei]|bhej\s*dunga|bhej\s*de\s*rah|send\s*kar\s*rah|sending|attach(?:ed)?\s*(?:hai|kar))/i.test(
+        cleanReply
+      ) &&
+      /(?:pdf|slip|receipt|rasid|raseed|rashid|id\s*card|admit\s*card|marksheet|bonafide|certificate|document|docoment)/i.test(
+        `${cleanReply} ${incomingText}`
+      );
+    if (!requestPdfSlip && replyPromisesPdf) {
+      if (isParentForTag && activeParentForTag) {
+        requestPdfSlip = true;
+        requestPdfDocType = detectRequestedDocumentType(`${incomingText} ${cleanReply}`);
+        pdfParentMatch = activeParentForTag;
+      } else if (senderType === "STAFF") {
+        const staffHits = searchStudentsForStaff({ query: incomingText });
+        if (staffHits.length > 0) {
+          requestPdfSlip = true;
+          requestPdfDocType = detectRequestedDocumentType(`${incomingText} ${cleanReply}`);
+          pdfParentMatch = { parentName: staffHits[0].fatherName || senderName || "Staff", students: [staffHits[0]] };
+        }
+      }
+      if (!requestPdfSlip) {
+        const info = getSchoolInfoVars();
+        cleanReply =
+          `${getIstGreeting()}! 🙏 *${info.schoolName}*\n\n` +
+          `Official PDF / Fee Slip bhejne ke liye kripya *Bachche ka Naam + Class* ke saath *Registered Mobile Number* ya *Father Name* bhejein, taaki verify karke turant PDF bheja ja sake.`;
+      }
+    }
 
     const finalReply = cleanReply || (requestPdfSlip ? "" : fallbackReply);
     const nowAt = Date.now();
@@ -7670,6 +7980,7 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
       queryTag: queryTag || "AI",
       requestPdfSlip: Boolean(requestPdfSlip),
       requestPdfDocType: requestPdfDocType || "",
+      pdfParentMatch: pdfParentMatch || null,
       geminiFailed: false,
     };
   } catch (err) {
@@ -8335,6 +8646,61 @@ function scheduleSlotRestart(slotId, delayMs) {
   }, delayMs);
 }
 
+// Cached live WA Web version across all 5 slots (prevents slow handshake & timeouts when linking Slots 2-5)
+const FALLBACK_WA_VERSION = [2, 3000, 1033893291];
+let cachedWaVersionInfo = { version: null, fetchedAt: 0 };
+let waVersionFetchInFlight = null;
+
+async function getCachedWaVersion(fetchLatestWaWebVersion, fetchLatestBaileysVersion, forceRefresh = false) {
+  const TTL_MS = 6 * 60 * 60 * 1000;
+  if (!forceRefresh && Array.isArray(cachedWaVersionInfo.version) && Date.now() - cachedWaVersionInfo.fetchedAt < TTL_MS) {
+    return cachedWaVersionInfo.version;
+  }
+  if (waVersionFetchInFlight) {
+    return waVersionFetchInFlight;
+  }
+  waVersionFetchInFlight = (async () => {
+    let resolved = FALLBACK_WA_VERSION;
+    try {
+      const waFn = typeof fetchLatestWaWebVersion === "function" ? () => fetchLatestWaWebVersion({}) : null;
+      const bFn = typeof fetchLatestBaileysVersion === "function" ? () => fetchLatestBaileysVersion() : null;
+      const fetchWithTimeout = (fn) =>
+        Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000))]);
+
+      let vInfo = waFn ? await fetchWithTimeout(waFn).catch(() => null) : null;
+      if (!Array.isArray(vInfo?.version) && bFn) {
+        vInfo = await fetchWithTimeout(bFn).catch(() => null);
+      }
+      if (Array.isArray(vInfo?.version) && vInfo.version.length === 3) {
+        resolved = vInfo.version;
+      }
+    } catch {}
+    cachedWaVersionInfo = { version: resolved, fetchedAt: Date.now() };
+    return resolved;
+  })().finally(() => {
+    waVersionFetchInFlight = null;
+  });
+  return waVersionFetchInFlight;
+}
+
+function getSlotBrowserProfile(slotId, Browsers) {
+  if (Browsers) {
+    if (slotId === 1 && typeof Browsers.macOS === "function") return Browsers.macOS("Chrome");
+    if (slotId === 2 && typeof Browsers.windows === "function") return Browsers.windows("Chrome");
+    if (slotId === 3 && typeof Browsers.ubuntu === "function") return Browsers.ubuntu("Chrome");
+    if (slotId === 4 && typeof Browsers.macOS === "function") return Browsers.macOS("Edge");
+    if (slotId === 5 && typeof Browsers.windows === "function") return Browsers.windows("Edge");
+  }
+  const fallbacks = {
+    1: ["Mac OS", "Chrome", "124.0.6367.207"],
+    2: ["Windows", "Chrome", "124.0.6367.207"],
+    3: ["Ubuntu", "Chrome", "124.0.6367.207"],
+    4: ["Mac OS", "Edge", "124.0.2478.80"],
+    5: ["Windows", "Edge", "124.0.2478.80"],
+  };
+  return fallbacks[slotId] || fallbacks[1];
+}
+
 async function startWhatsAppSlot(slotId) {
   const st = slotStates[slotId];
   if (!st || st.starting) return;
@@ -8380,28 +8746,11 @@ async function startWhatsAppSlot(slotId) {
     const auth = await useHybridAuthState(slotId);
     const silentLogger = pino({ level: "silent" });
 
-    // Fetch live active WA Web version first (prevents 2026 "Couldn't link device" handshake rejections)
-    let version = [2, 3000, 1033893291];
-    try {
-      const waFn = typeof fetchLatestWaWebVersion === "function" ? () => fetchLatestWaWebVersion({}) : null;
-      const bFn = typeof fetchLatestBaileysVersion === "function" ? () => fetchLatestBaileysVersion() : null;
-      const fetchWithTimeout = (fn) =>
-        Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000))]);
-
-      let vInfo = waFn ? await fetchWithTimeout(waFn).catch(() => null) : null;
-      if (!Array.isArray(vInfo?.version) && bFn) {
-        vInfo = await fetchWithTimeout(bFn).catch(() => null);
-      }
-      if (Array.isArray(vInfo?.version) && vInfo.version.length === 3) {
-        version = vInfo.version;
-      }
-    } catch {}
+    // Use cached live active WA Web version so Slots 2-5 start cleanly without redundant timeouts
+    const version = await getCachedWaVersion(fetchLatestWaWebVersion, fetchLatestBaileysVersion);
     console.log(`[Slot ${slotId}] Starting Baileys v7 socket with WA version ${version.join(".")}`);
 
-    const browserProfile =
-      Browsers && typeof Browsers.macOS === "function"
-        ? Browsers.macOS("Chrome")
-        : ["Mac OS", "Chrome", "124.0.6367.207"];
+    const browserProfile = getSlotBrowserProfile(slotId, Browsers);
 
     const keysStore =
       typeof makeCacheableSignalKeyStore === "function"
@@ -8435,6 +8784,7 @@ async function startWhatsAppSlot(slotId) {
 
       if (qr) {
         try {
+          st.consecutive405Count = 0;
           st.qrString = qr;
           st.qrDataUrl = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
           st.status = "WAITING_QR";
@@ -8450,6 +8800,7 @@ async function startWhatsAppSlot(slotId) {
       }
 
       if (connection === "open") {
+        st.consecutive405Count = 0;
         st.status = "CONNECTED";
         st.qrDataUrl = "";
         st.qrString = "";
@@ -8477,11 +8828,13 @@ async function startWhatsAppSlot(slotId) {
 
         if (isRestartRequired) {
           // Normal expected step immediately after QR scan or 8-digit pairing code! Must reconnect fast.
+          st.consecutive405Count = 0;
           st.status = "RECONNECTING";
           st.lastError = "Device paired! Final handshake reconnect ho raha hai...";
           console.log(`[Slot ${slotId}] 515 Restart Required — reconnecting immediately with saved creds`);
           scheduleSlotRestart(slotId, 400);
         } else if (isLoggedOut) {
+          st.consecutive405Count = 0;
           st.status = "LOGGED_OUT";
           st.pairingCode = "";
           st.pairingPhone = "";
@@ -8489,15 +8842,20 @@ async function startWhatsAppSlot(slotId) {
           await auth.clearAuthState();
           scheduleSlotRestart(slotId, 2000);
         } else if (isBadSession || statusCode === 405) {
+          st.consecutive405Count = (st.consecutive405Count || 0) + 1;
+          if (st.consecutive405Count >= 2) {
+            cachedWaVersionInfo = { version: null, fetchedAt: 0 };
+          }
+          const backoffMs = Math.min(45000, 3000 * Math.pow(2, Math.min(4, st.consecutive405Count - 1)));
           st.status = "RECONNECTING";
           st.pairingCode = "";
           st.pairingPhone = "";
           st.lastError =
             statusCode === 405
-              ? "Protocol handshake reset (405) — Fresh QR taiyar ho raha hai..."
+              ? `Protocol handshake reset (405) — ${Math.round(backoffMs / 1000)}s me Fresh QR banega...`
               : "Session reset hua (500) — Fresh QR taiyar ho raha hai...";
           await auth.clearAuthState();
-          scheduleSlotRestart(slotId, 2500);
+          scheduleSlotRestart(slotId, backoffMs);
         } else {
           st.status = "RECONNECTING";
           const errMsg = lastDisconnect?.error?.message || "Reconnecting...";
@@ -8744,6 +9102,7 @@ async function startWhatsAppSlot(slotId) {
             const cmdLower = incomingText.toLowerCase();
             if (/^(#on|\/on|#resume|#bot)$/i.test(cmdLower)) {
               humanPausedUntil.delete(chatKey);
+              sessionUserTextsMap.delete(chatKey);
               scheduleChatStatePersist();
               recordDebugEvent(slotId, "RESUMED_BY_ON", { phone: chatPhone10 || "" });
               recordChatLog({
@@ -8903,6 +9262,37 @@ async function startWhatsAppSlot(slotId) {
             ? "PARENT"
             : "VISITOR";
 
+          // Rule 3b: Ignore Stickers / Reactions & Pure Emoji Messages (0 replies; never trigger Menu/PDF/AI)
+          if (msg?.message?.stickerMessage || msg?.message?.reactionMessage) {
+            recordDebugEvent(slotId, "IGNORED_STICKER_REACTION", { senderType });
+            continue;
+          }
+          if (incomingText && isEmojiOrSymbolOnly(incomingText)) {
+            recordDebugEvent(slotId, "IGNORED_EMOJI_ONLY", { senderType });
+            continue;
+          }
+
+          // Rule 3c: Strict Private/Personal Message Shield (silently pause 24h; NEVER reply or forward to other members)
+          if (!isWhitelistedStaff && incomingText && looksLikePrivatePersonalMessage(incomingText)) {
+            const pause24hMs = 24 * 60 * 60 * 1000;
+            humanPausedUntil.set(chatKey, Math.max(humanPausedUntil.get(chatKey) || 0, Date.now() + pause24hMs));
+            scheduleChatStatePersist();
+            recordDebugEvent(slotId, "IGNORED_PRIVATE_PERSONAL_SILENT", { senderType });
+            continue;
+          }
+
+          // Rule 3d: Repeated / Same-Session Duplicate Text Blocker
+          if (incomingText) {
+            const repCheck = checkAndRecordSessionText(chatKey, incomingText, { isWhitelistedStaff });
+            if (repCheck.duplicate) {
+              recordDebugEvent(slotId, repCheck.reason || "IGNORED_SESSION_REPEAT", {
+                senderType,
+                preview: incomingText.slice(0, 40),
+              });
+              continue;
+            }
+          }
+
           const sendAndTrack = async (replyText) => {
             const hasCustomFooter = /Powered by NSTA AI/i.test(String(replyText || ""));
             const finalOutgoingText = hasCustomFooter ? String(replyText || "").trim() : appendAiSignature(replyText);
@@ -9025,38 +9415,48 @@ async function startWhatsAppSlot(slotId) {
             }
           };
 
-          // Helper to send PDF Demand Slip, Official Receipts, or Student Documents (ID Card, Marksheet, Bonafide, Admit Card)
-          const detectRequestedDocumentType = (text = "") => {
-            const lower = String(text || "").toLowerCase();
-            if (/\b(admission|admition|admsn|dakhila)\s*(?:fee\s*)?(?:receipt|recipt|resipt|reciept|rasid|raseed|rashid|slip|parchi)\b/i.test(lower)) {
-              return "admission_receipt";
+          // Shared Baileys v7 document sender with [replyJid, chatJid] @lid fallback
+          const sendPdfDocumentWithFallbackTargets = async ({ pdfBuf, fileName, caption }) => {
+            const targetTargets = replyJid && replyJid !== chatJid ? [replyJid, chatJid] : [chatJid];
+            let sentDoc = null;
+            let lastSendErr = null;
+            for (const target of targetTargets) {
+              try {
+                try {
+                  await sock.sendPresenceUpdate("composing", target);
+                } catch {}
+                await new Promise((r) => setTimeout(r, 350));
+                try {
+                  await sock.sendPresenceUpdate("paused", target);
+                } catch {}
+                sentDoc = await sock.sendMessage(target, {
+                  document: pdfBuf,
+                  mimetype: "application/pdf",
+                  fileName,
+                  caption,
+                });
+                if (sentDoc) break;
+              } catch (err) {
+                lastSendErr = err;
+                console.warn(`[Slot ${slotId}] Document PDF send failed for ${target}:`, err?.message || err);
+              }
             }
-            if (/\b(id\s*card|i\s*card|identity\s*card|icard|student\s*card)\b/i.test(lower)) {
-              return "id_card";
+            if (!sentDoc) {
+              throw lastSendErr || new Error("Document PDF send failed on all JID targets");
             }
-            if (/\b(marksheet|mark\s*sheet|report\s*card|progress\s*report|result\s*card|marks\s*pdf|result\s*pdf)\b/i.test(lower)) {
-              return "marksheet";
+            if (sentDoc?.key?.id) {
+              botSentMessageIds.add(sentDoc.key.id);
+              setTimeout(() => botSentMessageIds.delete(sentDoc.key.id), 5 * 60 * 1000);
             }
-            if (/\b(bonafide|bona\s*fide|study\s*certificate|character\s*certificate|enrollment\s*certificate)\b/i.test(lower)) {
-              return "bonafide";
-            }
-            if (/\b(admit\s*card|hall\s*ticket|exam\s*card|pravesh\s*patra)\b/i.test(lower)) {
-              return "admit_card";
-            }
-            if (/\b(demand\s*slip|dues\s*slip|baki\s*slip)\b/i.test(lower)) {
-              return "demand_slip";
-            }
-            if (/\b(?:receipt|recipt|resipt|reciept|rasid|raseed|rashid)\b/i.test(lower)) {
-              return "receipt";
-            }
-            if (/\b(all\s*doc(?:ument|oment)?s?|sab\s*doc(?:ument|oment)?s?|sara\s*doc(?:ument|oment)?s?|doc(?:ument|oment)s?|kagaj|kaagaj|kagaz|certificate)\b/i.test(lower)) {
-              return "all_docs";
-            }
-            return "auto";
+            lastBotReplyAt.set(chatKey, Date.now());
+            st.repliedCount += 1;
+            return sentDoc;
           };
 
           const sendVerifiedParentPdfSlip = async (activeParent, activePhone10, captionPrefix = "", options = {}) => {
-            if (!activeParent || !Array.isArray(activeParent.students) || activeParent.students.length === 0) return false;
+            if (!activeParent || !Array.isArray(activeParent.students) || activeParent.students.length === 0) {
+              return { sent: false, noticeSent: false };
+            }
             const kidsList = activeParent.students;
             const preferType = options?.preferReceiptType || "auto";
             const schoolVars = {
@@ -9110,7 +9510,7 @@ async function startWhatsAppSlot(slotId) {
                 kid: enrichedKid,
                 docType: docKind,
                 phone10: activePhone10 || "",
-              });
+              }).catch(() => null);
               const pdfBuf =
                 officialRes?.pdfBuf ||
                 (await generateStudentDocumentPdfBuffer(
@@ -9125,30 +9525,23 @@ async function startWhatsAppSlot(slotId) {
                 return false;
               }
               const safeSlug = String(kid.name || "Student").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24);
-              const target = replyJid || chatJid;
               const caption =
                 `${prefixForMsg}📄 *${schoolVars.schoolName} — ${meta.title}*\n` +
                 `• Student: *${kid.name}* (${kid.className || "-"})` +
                 `${kid.admissionNo ? `\n• Adm No: *${kid.admissionNo}*` : ""}\n\n` +
                 `_Official digital document SCHOOL+ records se verify karke bheja gaya hai._`;
-              const sentDoc = await sock.sendMessage(target, {
-                document: pdfBuf,
-                mimetype: "application/pdf",
+              await sendPdfDocumentWithFallbackTargets({
+                pdfBuf,
                 fileName: officialRes?.fileName || `${meta.file}_${safeSlug}.pdf`,
                 caption,
               });
               if (officialRes?.cleanup) await officialRes.cleanup();
-              if (sentDoc?.key?.id) {
-                botSentMessageIds.add(sentDoc.key.id);
-                setTimeout(() => botSentMessageIds.delete(sentDoc.key.id), 5 * 60 * 1000);
-              }
-              lastBotReplyAt.set(chatKey, Date.now());
               recordChatHistoryTurn(chatKey, incomingText || `[${meta.title} Request]`, caption);
               recordChatLog({
                 slotId,
                 phone: activePhone10,
                 senderName: activeParent?.parentName || senderName,
-                senderType: "PARENT",
+                senderType: isWhitelistedStaff ? "STAFF" : "PARENT",
                 queryType: meta.tag,
                 incomingText: incomingText || `[${meta.title}]`,
                 replyPreview: `Sent ${officialRes ? "Official App " : ""}${meta.title} PDF for ${kid.name}`,
@@ -9202,7 +9595,7 @@ async function startWhatsAppSlot(slotId) {
                 kid,
                 docType: isAdm ? "admission_receipt" : "receipt",
                 phone10: activePhone10 || "",
-              });
+              }).catch(() => null);
               const pdfBuf = officialRes?.pdfBuf || (await generateFeeReceiptPdfBuffer(recItem, schoolVars));
               if (!isValidPdfBuffer(pdfBuf)) {
                 console.warn(`[Bot] Aborting invalid Fee Receipt PDF send (${pdfBuf?.length || 0} bytes)`);
@@ -9211,25 +9604,18 @@ async function startWhatsAppSlot(slotId) {
               }
               const caption = `${captionPrefix}${buildOutboxWhatsAppCaption(recItem, schoolVars)}`;
               const safeStudentSlug = String(kid.name || "Student").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24);
-              const target = replyJid || chatJid;
-              const sentPdf = await sock.sendMessage(target, {
-                document: pdfBuf,
-                mimetype: "application/pdf",
+              await sendPdfDocumentWithFallbackTargets({
+                pdfBuf,
                 fileName: officialRes?.fileName || `${isAdm ? "Admission_Receipt" : "Fee_Receipt"}_${safeStudentSlug}_${recItem.receiptNo}.pdf`,
                 caption,
               });
               if (officialRes?.cleanup) await officialRes.cleanup();
-              if (sentPdf?.key?.id) {
-                botSentMessageIds.add(sentPdf.key.id);
-                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
-              }
-              lastBotReplyAt.set(chatKey, Date.now());
               recordChatHistoryTurn(chatKey, incomingText || "[Media/Photo]", caption);
               recordChatLog({
                 slotId,
                 phone: activePhone10,
                 senderName: activeParent?.parentName || senderName,
-                senderType: "PARENT",
+                senderType: isWhitelistedStaff ? "STAFF" : "PARENT",
                 queryType: isAdm ? "ADMISSION_RECEIPT_PDF" : "ON_DEMAND_PDF",
                 incomingText: incomingText || "[Receipt PDF Request]",
                 replyPreview: `Sent ${officialRes ? "Official App " : ""}${isAdm ? "Admission Receipt" : "Fee Receipt"} #${recItem.receiptNo} (₹${recItem.amount})`,
@@ -9250,19 +9636,19 @@ async function startWhatsAppSlot(slotId) {
                   slotId,
                   phone: activePhone10,
                   senderName: activeParent?.parentName || senderName,
-                  senderType: "PARENT",
+                  senderType: isWhitelistedStaff ? "STAFF" : "PARENT",
                   queryType: "ADMIT_CARD_NOT_PUBLISHED",
                   incomingText: incomingText || "[Admit Card Request]",
                   replyPreview: "Blocked unpublished Admit Card PDF",
                 });
-                return true;
+                return { sent: true, noticeSent: true };
               }
               let sentCount = 0;
               for (const k of eligible) {
                 const ok = await sendStudentCertOrCardPdf(k, "admit_card", sentCount === 0 ? captionPrefix : "");
                 if (ok) sentCount += 1;
               }
-              return sentCount > 0;
+              return { sent: sentCount > 0, noticeSent: false };
             }
             if (preferType === "marksheet") {
               const eligible = kidsList.slice(0, 3).filter((k) => isMarksheetPublishedForStudent(k));
@@ -9277,19 +9663,19 @@ async function startWhatsAppSlot(slotId) {
                   slotId,
                   phone: activePhone10,
                   senderName: activeParent?.parentName || senderName,
-                  senderType: "PARENT",
+                  senderType: isWhitelistedStaff ? "STAFF" : "PARENT",
                   queryType: "MARKSHEET_NOT_PUBLISHED",
                   incomingText: incomingText || "[Marksheet Request]",
                   replyPreview: "Blocked unpublished Marksheet PDF",
                 });
-                return true;
+                return { sent: true, noticeSent: true };
               }
               let sentCount = 0;
               for (const k of eligible) {
                 const ok = await sendStudentCertOrCardPdf(k, "marksheet", sentCount === 0 ? captionPrefix : "");
                 if (ok) sentCount += 1;
               }
-              return sentCount > 0;
+              return { sent: sentCount > 0, noticeSent: false };
             }
             if (preferType === "id_card" || preferType === "bonafide") {
               let sentCount = 0;
@@ -9297,31 +9683,47 @@ async function startWhatsAppSlot(slotId) {
                 const ok = await sendStudentCertOrCardPdf(k, preferType, sentCount === 0 ? captionPrefix : "");
                 if (ok) sentCount += 1;
               }
-              return sentCount > 0;
+              return { sent: sentCount > 0, noticeSent: false };
             }
             if (preferType === "all_docs") {
               const primaryKid = kidsList[0];
-              if (admKid && admRec) {
-                await sendOfficialPaidReceiptPdf(admKid, admRec, true);
-              } else if (paidKid && paidRec) {
-                const isAdm = paidRec.receiptCategory === "admission" || /adm/i.test(String(paidRec.receiptNo || ""));
-                await sendOfficialPaidReceiptPdf(paidKid, paidRec, isAdm);
+              let anySent = false;
+              try {
+                if (admKid && admRec) {
+                  if (await sendOfficialPaidReceiptPdf(admKid, admRec, true)) anySent = true;
+                } else if (paidKid && paidRec) {
+                  const isAdm = paidRec.receiptCategory === "admission" || /adm/i.test(String(paidRec.receiptNo || ""));
+                  if (await sendOfficialPaidReceiptPdf(paidKid, paidRec, isAdm)) anySent = true;
+                }
+              } catch (e) {
+                console.warn("[Bot] all_docs receipt warning:", e?.message || e);
               }
-              await sendStudentCertOrCardPdf(primaryKid, "id_card", admRec || paidRec ? "" : captionPrefix);
-              if (primaryKid && getPublishedAdmitConfigForStudent(primaryKid)) {
-                await sendStudentCertOrCardPdf(primaryKid, "admit_card", "");
+              try {
+                if (primaryKid && await sendStudentCertOrCardPdf(primaryKid, "id_card", anySent ? "" : captionPrefix)) anySent = true;
+              } catch (e) {
+                console.warn("[Bot] all_docs id_card warning:", e?.message || e);
               }
-              if (primaryKid && isMarksheetPublishedForStudent(primaryKid)) {
-                await sendStudentCertOrCardPdf(primaryKid, "marksheet", "");
-              }
-              return true;
+              try {
+                if (primaryKid && getPublishedAdmitConfigForStudent(primaryKid)) {
+                  if (await sendStudentCertOrCardPdf(primaryKid, "admit_card", "")) anySent = true;
+                }
+              } catch {}
+              try {
+                if (primaryKid && isMarksheetPublishedForStudent(primaryKid)) {
+                  if (await sendStudentCertOrCardPdf(primaryKid, "marksheet", "")) anySent = true;
+                }
+              } catch {}
+              if (anySent) return { sent: true, noticeSent: false };
+              // Fall through to fee demand / clear slip below if nothing above succeeded
             }
             if (preferType === "admission_receipt" && admKid && admRec) {
-              return sendOfficialPaidReceiptPdf(admKid, admRec, true);
+              const ok = await sendOfficialPaidReceiptPdf(admKid, admRec, true);
+              return { sent: ok, noticeSent: false };
             }
             if (preferType === "receipt" && paidKid && paidRec) {
               const isAdm = paidRec.receiptCategory === "admission" || /adm/i.test(String(paidRec.receiptNo || ""));
-              return sendOfficialPaidReceiptPdf(paidKid, paidRec, isAdm);
+              const ok = await sendOfficialPaidReceiptPdf(paidKid, paidRec, isAdm);
+              return { sent: ok, noticeSent: false };
             }
 
             const totalDue = kidsList.reduce(
@@ -9381,44 +9783,38 @@ async function startWhatsAppSlot(slotId) {
                       kid: unpaidKids[0],
                       docType: "demand_slip",
                       phone10: activePhone10 || "",
-                    })
+                    }).catch(() => null)
                   : null;
               const pdfBuf = officialRes?.pdfBuf || (await generateFeeDemandPdfBuffer(slipItem, schoolVars));
               if (!isValidPdfBuffer(pdfBuf)) {
                 console.warn(`[Bot] Aborting invalid Fee Demand PDF send (${pdfBuf?.length || 0} bytes)`);
                 if (officialRes?.cleanup) await officialRes.cleanup();
-                return false;
+                return { sent: false, noticeSent: false };
               }
               const caption = `${captionPrefix}${buildOutboxWhatsAppCaption(slipItem, schoolVars)}`;
-              const target = replyJid || chatJid;
-              const sentPdf = await sock.sendMessage(target, {
-                document: pdfBuf,
-                mimetype: "application/pdf",
+              await sendPdfDocumentWithFallbackTargets({
+                pdfBuf,
                 fileName:
                   officialRes?.fileName ||
                   `${unpaidKids.length > 1 ? "Family_Fee_Slip" : "Fee_Demand_Slip"}_${activePhone10 || "Student"}.pdf`,
                 caption,
               });
               if (officialRes?.cleanup) await officialRes.cleanup();
-              if (sentPdf?.key?.id) {
-                botSentMessageIds.add(sentPdf.key.id);
-                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
-              }
-              lastBotReplyAt.set(chatKey, Date.now());
               recordChatHistoryTurn(chatKey, incomingText || "[Media/Photo]", caption);
               recordChatLog({
                 slotId,
                 phone: activePhone10,
                 senderName: activeParent?.parentName || senderName,
-                senderType: "PARENT",
+                senderType: isWhitelistedStaff ? "STAFF" : "PARENT",
                 queryType: "ON_DEMAND_PDF",
                 incomingText: incomingText || "[Photo Fee Slip Request]",
                 replyPreview: `Sent ${slipItem.kind} PDF (₹${totalDue})`,
               });
-              return true;
+              return { sent: true, noticeSent: false };
             } else if (paidKid && paidRec) {
               const isAdm = paidRec.receiptCategory === "admission" || /adm/i.test(String(paidRec.receiptNo || ""));
-              return sendOfficialPaidReceiptPdf(paidKid, paidRec, isAdm);
+              const ok = await sendOfficialPaidReceiptPdf(paidKid, paidRec, isAdm);
+              return { sent: ok, noticeSent: false };
             } else if (firstKid) {
               const recItem = {
                 kind: "FEE_RECEIPT_PDF",
@@ -9438,37 +9834,30 @@ async function startWhatsAppSlot(slotId) {
               const pdfBuf = await generateFeeReceiptPdfBuffer(recItem, schoolVars);
               if (!isValidPdfBuffer(pdfBuf)) {
                 console.warn(`[Bot] Aborting invalid Clear Receipt PDF send (${pdfBuf?.length || 0} bytes)`);
-                return false;
+                return { sent: false, noticeSent: false };
               }
-              const target = replyJid || chatJid;
               const clearCaption =
                 `${captionPrefix}✅ *${schoolVars.schoolName} — Fee Clear Summary*\n` +
                 kidsList.map((k) => `• *${k.name}* (${k.className}): *${k.feeStatus || "Paid / Clear ✓"}*`).join("\n") +
                 `\n\n📄 Official Fee Status PDF upar attach hai.`;
-              const sentPdf = await sock.sendMessage(target, {
-                document: pdfBuf,
-                mimetype: "application/pdf",
+              await sendPdfDocumentWithFallbackTargets({
+                pdfBuf,
                 fileName: `Fee_Clear_Receipt_${activePhone10 || "Student"}.pdf`,
                 caption: clearCaption,
               });
-              if (sentPdf?.key?.id) {
-                botSentMessageIds.add(sentPdf.key.id);
-                setTimeout(() => botSentMessageIds.delete(sentPdf.key.id), 5 * 60 * 1000);
-              }
-              lastBotReplyAt.set(chatKey, Date.now());
               recordChatHistoryTurn(chatKey, incomingText || "[Media/Photo]", clearCaption);
               recordChatLog({
                 slotId,
                 phone: activePhone10,
                 senderName: activeParent?.parentName || senderName,
-                senderType: "PARENT",
+                senderType: isWhitelistedStaff ? "STAFF" : "PARENT",
                 queryType: "ON_DEMAND_PDF",
                 incomingText: incomingText || "[Photo Fee Clear Request]",
                 replyPreview: "Sent Fee Clear Receipt PDF",
               });
-              return true;
+              return { sent: true, noticeSent: false };
             }
-            return false;
+            return { sent: false, noticeSent: false };
           };
 
           // Rule 4: Voice Note Support (Hindi / Bhojpuri / Hinglish)
@@ -9583,8 +9972,8 @@ async function startWhatsAppSlot(slotId) {
                       : "";
                     if (visRes.autoSendFeePdf) {
                       try {
-                        const sentPdfOk = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, ocrBanner);
-                        if (sentPdfOk) continue;
+                        const ocrPdfRes = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, ocrBanner);
+                        if (ocrPdfRes?.sent) continue;
                       } catch (ocrPdfErr) {
                         console.warn("[Bot] OCR Auto PDF error:", ocrPdfErr?.message || ocrPdfErr);
                       }
@@ -9632,15 +10021,8 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 5b: Other Non-Text Media (stickers/empty docs/ignored photos without caption)
+          // Rule 5b: Other Non-Text Media (ignore empty docs/stickers/photos without caption so we never spam)
           if (!incomingText) {
-            const lastAlert = nonTextCooldownMap.get(chatKey) || 0;
-            if (Date.now() - lastAlert > 30 * 60 * 1000 && liveConfig.replyMode === "ALL_INCOMING") {
-              nonTextCooldownMap.set(chatKey, Date.now());
-              await sendAndTrack(
-                "Kripya apna sawal text ya chhote voice message me bhejein, ya school office me call karein."
-              );
-            }
             continue;
           }
 
@@ -9666,6 +10048,24 @@ async function startWhatsAppSlot(slotId) {
             if (staffConfirmReply) {
               await sendAndTrack(staffConfirmReply);
               continue;
+            }
+
+            if (hasExplicitPdfIntent(incomingText, false)) {
+              const staffPdfHits = searchStudentsForStaff({ query: incomingText });
+              if (staffPdfHits.length > 0) {
+                try {
+                  const picked = staffPdfHits[0];
+                  const staffPdfRes = await sendVerifiedParentPdfSlip(
+                    { parentName: picked.fatherName || senderName || "Staff", students: [picked] },
+                    senderPhone10,
+                    "",
+                    { preferReceiptType: detectRequestedDocumentType(incomingText) }
+                  );
+                  if (staffPdfRes?.sent) continue;
+                } catch (stPdfErr) {
+                  console.warn("[Bot] Staff PDF send error:", stPdfErr?.message || stPdfErr);
+                }
+              }
             }
 
             const staffReply = tryHandleStaffQuery({
@@ -10197,29 +10597,15 @@ async function startWhatsAppSlot(slotId) {
             const pdfSearchSource = didJustVerify
               ? [getRecentUserContextText(chatKey, 3, 15 * 60 * 1000), effectiveIncomingText].filter(Boolean).join("\n")
               : String(effectiveIncomingText || "");
-            const reqLower = String(pdfSearchSource || "").toLowerCase().trim();
-            const asksForPdf =
-              /^(pdf|slip|fee\s*slip|demand\s*slip|feeslip|receipt|recipt|resipt|reciept|rasid|raseed|rashid|receipt\s*pdf|id\s*card|i\s*card|icard|admit\s*card|hall\s*ticket|marksheet|mark\s*sheet|report\s*card|bonafide|bona\s*fide|study\s*certificate|document|documents|docoment|docoments|admission\s*(?:receipt|recipt|resipt|reciept|slip|rasid)|admition\s*(?:receipt|recipt|resipt|reciept|slip|rasid))$/i.test(
-                String(effectiveIncomingText || "").toLowerCase().trim()
-              ) ||
-              /\b(fee\s*slip|feeslip|demand\s*slip|fee\s*card|fee\s*(?:receipt|recipt|rasid)|id\s*card|i\s*card|identity\s*card|icard|student\s*card|admit\s*card|hall\s*ticket|marksheet|mark\s*sheet|report\s*card|progress\s*report|bonafide|bona\s*fide|study\s*certificate|character\s*certificate|(?:admission|admition|admsn|dakhila)\s*(?:fee\s*)?(?:receipt|recipt|resipt|reciept|rasid|raseed|rashid|slip|parchi))\b/i.test(
-                reqLower
-              ) ||
-              ((/\b(pdf|slip|rasid|raseed|rashid|receipt|recipt|resipt|reciept|parchi|document|documents|docoment|docoments|kagaj|kaagaj|kagaz|certificate)\b/i.test(reqLower)) &&
-                (/\b(bhej|bhejo|bhejwa|send|chahiye|chahie|de\s*do|dijiye|download|nikal|banake|mange|manga)\b/i.test(reqLower))) ||
-              Boolean(
-                didJustVerify &&
-                  /\b(fee|fees|slip|receipt|recipt|resipt|reciept|rasid|raseed|rashid|dues|baki|document|documents|docoment|id\s*card|marksheet|bonafide|admit\s*card)\b/i.test(reqLower) &&
-                  !/\b(attendance|homework|timetable)\b/i.test(reqLower)
-              );
+            const asksForPdf = hasExplicitPdfIntent(pdfSearchSource, didJustVerify);
 
             if (asksForPdf) {
               try {
                 const preferReceiptType = detectRequestedDocumentType(pdfSearchSource);
-                const sentOk = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, verifiedBannerPrefix, {
+                const pdfRes = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, verifiedBannerPrefix, {
                   preferReceiptType,
                 });
-                if (sentOk) continue;
+                if (pdfRes?.sent) continue;
               } catch (pdfErr) {
                 console.warn("[Bot] On-demand PDF error:", pdfErr?.message || pdfErr);
               }
@@ -10286,18 +10672,13 @@ async function startWhatsAppSlot(slotId) {
               const offKids = (offParent.students || []).map((s) => `${s.name} (${s.className})`).join(", ");
               const offBanner = `✅ *Verification Poora — 100% ${makeProgressBar(100)}*\n(${offKids})\n\n`;
               const offCombinedReq = `${getRecentUserContextText(chatKey, 3, 15 * 60 * 1000)}\n${offlineAlt.forwardText || incomingText}`.toLowerCase();
-              const offWantsPdf =
-                /\b(fee\s*slip|feeslip|demand\s*slip|fee\s*card|id\s*card|i\s*card|icard|admit\s*card|hall\s*ticket|marksheet|mark\s*sheet|report\s*card|bonafide|bona\s*fide|study\s*certificate|(?:admission|admition|admsn|dakhila)\s*(?:fee\s*)?(?:receipt|recipt|resipt|reciept|rasid|raseed|rashid|slip|parchi))\b/i.test(
-                  offCombinedReq
-                ) ||
-                (/\b(pdf|slip|rasid|raseed|rashid|receipt|recipt|resipt|reciept|parchi|document|documents|docoment|docoments|kagaj|kaagaj|certificate)\b/i.test(offCombinedReq) &&
-                  /\b(bhej|bhejo|bhejwa|send|chahiye|chahie|de\s*do|dijiye|download|nikal|banake)\b/i.test(offCombinedReq));
+              const offWantsPdf = hasExplicitPdfIntent(offCombinedReq, true);
               if (offWantsPdf) {
                 try {
-                  const sentOffPdf = await sendVerifiedParentPdfSlip(offParent, senderPhone10, offBanner, {
+                  const offPdfRes = await sendVerifiedParentPdfSlip(offParent, senderPhone10, offBanner, {
                     preferReceiptType: detectRequestedDocumentType(offCombinedReq),
                   });
-                  if (sentOffPdf) continue;
+                  if (offPdfRes?.sent) continue;
                 } catch {}
               }
               const offCard =
@@ -10325,15 +10706,33 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          if (aiOutcome?.requestPdfSlip && isRegisteredParent && parentMatch) {
+          if (aiOutcome?.requestPdfSlip && (aiOutcome.pdfParentMatch || (isRegisteredParent && parentMatch))) {
+            const targetPdfParent = aiOutcome.pdfParentMatch || parentMatch;
+            let sentPdfFromAi = { sent: false, noticeSent: false };
             try {
-              const sentPdfFromAi = await sendVerifiedParentPdfSlip(parentMatch, senderPhone10, verifiedBannerPrefix, {
+              sentPdfFromAi = await sendVerifiedParentPdfSlip(targetPdfParent, senderPhone10, verifiedBannerPrefix, {
                 preferReceiptType: aiOutcome.requestPdfDocType || detectRequestedDocumentType(effectiveIncomingText),
               });
-              if (sentPdfFromAi) continue;
+              if (sentPdfFromAi?.sent) continue;
             } catch (pdfErr) {
               console.warn("[Bot] Hybrid PDF error:", pdfErr?.message || pdfErr);
             }
+            // Never send Gemini's optimistic "bhej raha hu" text when PDF delivery actually failed
+            const info = getSchoolInfoVars();
+            const honestFailMsg =
+              `${verifiedBannerPrefix}⚠️ *${info.schoolName} — PDF Delivery Notice*\n\n` +
+              `Abhi requested PDF document generate/send karne me samasya aayi hai। Kripya dubara *PDF* likhein ya School Office *${info.contact}* par sampark karein.`;
+            await sendAndTrack(honestFailMsg);
+            recordChatLog({
+              slotId,
+              phone: senderPhone10,
+              senderName: targetPdfParent?.parentName || senderName,
+              senderType,
+              queryType: "PDF_SEND_RETRY",
+              incomingText,
+              replyPreview: honestFailMsg,
+            });
+            continue;
           }
 
           const aiReply = typeof aiOutcome === "string" ? aiOutcome : aiOutcome?.reply;
@@ -10462,6 +10861,10 @@ function checkPin(req, res) {
   if (!BOT_DASHBOARD_PIN) return true;
   const given = String(req.query?.pin || req.headers["x-bot-pin"] || "").trim();
   if (given === BOT_DASHBOARD_PIN) return true;
+  if (String(req.path || "").startsWith("/api/")) {
+    res.status(401).json({ ok: false, error: "Bot Dashboard PIN galat hai" });
+    return false;
+  }
   res.status(401).send(
     `<!doctype html><html><body style="font-family:sans-serif;background:#020617;color:#fff;padding:32px;text-align:center;">
       <h2>Bot QR Protected</h2>
@@ -10693,11 +11096,27 @@ app.get("/api/qr-state", (req, res) => {
   });
 });
 
+app.post("/api/start-slot/:slotId", async (req, res) => {
+  if (!checkPin(req, res)) return;
+  const id = Number(req.params.slotId);
+  if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
+  markSlotLocallyActivated(id);
+  void persistSlotActivationToSupabase(id, true);
+  const st = slotStates[id];
+  if (st.status !== "CONNECTED" && !st.sock && !st.starting) {
+    st.lastError = "";
+    st.status = "STARTING";
+    void startWhatsAppSlot(id);
+  }
+  return res.json({ ok: true, slot: buildSlotPublicState(id) });
+});
+
 app.post("/api/pair/:slotId", async (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
   if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
-  if (liveConfig.slots[id]) liveConfig.slots[id].enabled = true;
+  markSlotLocallyActivated(id);
+  void persistSlotActivationToSupabase(id, true);
 
   const st = slotStates[id];
   if (st.status === "CONNECTED") {
@@ -10725,6 +11144,7 @@ app.post("/api/pair/:slotId", async (req, res) => {
     } catch {}
     st.sock = null;
     st.starting = false;
+    st.consecutive405Count = 0;
     await clearSlotAuthFiles(id);
     st.pairingCode = "";
     st.pairingPhone = "";
@@ -10734,27 +11154,42 @@ app.post("/api/pair/:slotId", async (req, res) => {
     st.status = "CONNECTING";
     void startWhatsAppSlot(id);
 
-    // Wait up to 12 seconds for WS Noise handshake + initial qr emission
+    // Wait up to 22 seconds for WS Noise handshake + initial qr emission
     const waitStart = Date.now();
-    while (Date.now() - waitStart < 12000) {
-      if (st.sock && st.qrString) break;
+    while (Date.now() - waitStart < 22000) {
+      if (st.sock && (st.qrString || st.status === "WAITING_QR")) break;
       if (st.status === "CONNECTED") {
         return res.json({ ok: true, connected: true });
       }
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 250));
     }
 
     if (!st.sock || typeof st.sock.requestPairingCode !== "function") {
       return res.status(503).json({
         ok: false,
-        error: "WhatsApp server abhi connect ho raha hai. 5 second ruk kar dobara button dabayein.",
+        error: st.lastError || "WhatsApp server abhi connect ho raha hai. 5 second ruk kar dobara button dabayein.",
       });
     }
 
     // Small settle delay after WS hello before triggering companion_hello pairing code
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 800));
 
-    const rawCode = await st.sock.requestPairingCode(cleanPhone);
+    let rawCode;
+    try {
+      rawCode = await st.sock.requestPairingCode(cleanPhone);
+    } catch (firstErr) {
+      const m = String(firstErr?.message || "");
+      if (m.includes("Closed") || m.includes("428")) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (st.sock && typeof st.sock.requestPairingCode === "function") {
+          rawCode = await st.sock.requestPairingCode(cleanPhone);
+        } else {
+          throw firstErr;
+        }
+      } else {
+        throw firstErr;
+      }
+    }
     const formatted = String(rawCode || "").match(/.{1,4}/g)?.join("-") || String(rawCode || "");
     st.pairingCode = formatted;
     st.pairingPhone = cleanPhone;
@@ -10765,7 +11200,7 @@ app.post("/api/pair/:slotId", async (req, res) => {
   } catch (err) {
     const msg = String(err?.message || "Pairing code generate failed");
     st.lastError = msg.includes("428") || msg.includes("Closed")
-      ? "Connection busy tha — 10 second ruk kar 'Fresh Reset QR' dabayein."
+      ? "Connection busy tha — 8 second ruk kar 'Fresh Reset QR' ya dobara code button dabayein."
       : msg;
     return res.status(500).json({ ok: false, error: st.lastError });
   }
@@ -10775,7 +11210,8 @@ app.post("/api/reset/:slotId", async (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
   if (!slotStates[id]) return res.status(400).json({ ok: false, error: `Invalid slot (1-${MAX_SLOTS})` });
-  if (liveConfig.slots[id]) liveConfig.slots[id].enabled = true;
+  markSlotLocallyActivated(id);
+  void persistSlotActivationToSupabase(id, true);
   const st = slotStates[id];
   if (st.reconnectTimer) {
     clearTimeout(st.reconnectTimer);
@@ -10787,6 +11223,7 @@ app.post("/api/reset/:slotId", async (req, res) => {
   } catch {}
   st.sock = null;
   st.starting = false;
+  st.consecutive405Count = 0;
   await clearSlotAuthFiles(id);
   st.connectedPhone = "";
   st.connectedName = "";
@@ -10796,7 +11233,7 @@ app.post("/api/reset/:slotId", async (req, res) => {
   st.pairingPhone = "";
   st.lastError = "";
   st.status = "RECONNECTING";
-  scheduleSlotRestart(id, 600);
+  scheduleSlotRestart(id, 400);
   res.json({ ok: true });
 });
 
@@ -10917,7 +11354,7 @@ app.post("/api/import-session/:slotId", async (req, res) => {
 function renderQrPageHtml(onlySlot = null, pinQuery = "") {
   const slotsToRender = onlySlot
     ? [onlySlot]
-    : ALL_SLOT_IDS.filter((id) => id <= 4 || liveConfig.slots?.[id]?.enabled);
+    : ALL_SLOT_IDS;
   const initialSlotsObj = {};
   for (const id of ALL_SLOT_IDS) {
     initialSlotsObj[id] = buildSlotPublicState(id);
@@ -11233,6 +11670,27 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 
 app.get("/qr", (req, res) => {
   if (!checkPin(req, res)) return;
+  // Auto-start any enabled unlinked STANDBY slots (2..5) staggered so all 5 slots show live QRs immediately
+  let delayOffset = 0;
+  for (const id of ALL_SLOT_IDS) {
+    const st = slotStates[id];
+    const cfgSlot = liveConfig.slots[id];
+    if (
+      st &&
+      cfgSlot?.enabled !== false &&
+      (st.status === "STANDBY" || st.status === "STARTING") &&
+      !st.sock &&
+      !st.starting
+    ) {
+      const waitMs = delayOffset * 1400;
+      delayOffset += 1;
+      if (waitMs === 0) {
+        void startWhatsAppSlot(id);
+      } else {
+        scheduleSlotRestart(id, waitMs);
+      }
+    }
+  }
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(renderQrPageHtml(null, String(req.query?.pin || "")));
 });
@@ -11241,7 +11699,8 @@ app.get("/qr/:slotId", (req, res) => {
   if (!checkPin(req, res)) return;
   const id = Number(req.params.slotId);
   if (!slotStates[id]) return res.status(400).send(`Slot must be 1 to ${MAX_SLOTS}`);
-  if (liveConfig.slots[id]) liveConfig.slots[id].enabled = true;
+  markSlotLocallyActivated(id);
+  void persistSlotActivationToSupabase(id, true);
   if ((slotStates[id].status === "STANDBY" || slotStates[id].status === "STARTING" || slotStates[id].status === "DISABLED") && !slotStates[id].sock) {
     void startWhatsAppSlot(id);
   }
@@ -11300,15 +11759,15 @@ app.listen(PORT, async () => {
     const slotCfg = liveConfig.slots[id];
     const credsFile = path.join(getSlotAuthDir(id), "creds.json");
     if (slotCfg?.enabled === false) {
-      slotStates[id].status = "STANDBY";
-      slotStates[id].lastError = `Slot ${id} standby par hai. Link karne ke liye Session Upload karein ya '8-Digit Code Lein' / 'Fresh Reset QR' dabayein.`;
+      slotStates[id].status = "DISABLED";
+      slotStates[id].lastError = `Slot ${id} band hai. Link karne ke liye UI me Active karein ya '8-Digit Code Lein' / 'Fresh Reset QR' dabayein.`;
       continue;
     }
     if (fs.existsSync(credsFile)) {
       setTimeout(() => void startWhatsAppSlot(id), (id - 1) * 2800);
     } else {
       slotStates[id].status = "STANDBY";
-      slotStates[id].lastError = `Slot ${id} standby par hai. Link karne ke liye '8-Digit Code Lein', 'Fresh Reset QR' ya 'Session Upload' karein.`;
+      slotStates[id].lastError = `Slot ${id} ready hai! Link karne ke liye /qr kholein ya UI me 'QR / Code se Jodein' dabayein.`;
     }
   }
 });
