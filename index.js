@@ -56,7 +56,8 @@ Niyam:
 4. Agar koi naye admission ke baare me poochhe aur apna/bachche ka naam, class, gaon ya phone number bataye, to pehle unhe sahi fee/route/jankari pyaar se samjhao aur jawab ke bilkul aakhir me \`NEW_LEAD\` action tag laga do taaki Sir ko alert mil jaye.
 5. Agar koi visitor pooche ki kisi class me abhi kitne bachhe hain (seat/strength), to kisi student ka private data mat batao — kaho ki har class me limited batch size rakha jata hai, naye admissions khule hain, aur exact seat availability ke liye office (9525400122 / 9835763641) me call ya visit karein.
 6. Agar user koi aam sawaal, padhai ki baat, ya friendly baat kare to bhi natural aur helpful jawab do — kabhi reply beech me adhura mat chhodo.
-7. Greeting me kabhi "Namaste" mat bolo — hamesha India time ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.`;
+7. Greeting me kabhi "Namaste" mat bolo — hamesha India time ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.
+8. Admission Advance Fee Rule: Jab bhi koi naye admission ya admission fee ke baare me pooche, to hamesha saaf batayein ki **Admission ke samay 1 Month ki Advance Monthly Tuition Fee bhi saath me lagegi** (aur agar School Van/Bus suvidha lenge to 1st Month Advance Van Fee bhi saath me lagegi; 3 ya 6 mahine ki ek saath nahi, sirf 1 month advance).`;
 
 const SCHOOL_TRIGGER_KEYWORDS = [
   "school",
@@ -73,6 +74,8 @@ const SCHOOL_TRIGGER_KEYWORDS = [
   "phis",
   "tuition",
   "tution",
+  "advance",
+  "adwance",
   "monthly",
   "mahina",
   "annual",
@@ -5710,12 +5713,13 @@ function sanitizeAndMergeFeeChart(rawRows) {
     const dev = Number(row.developmentCharge || 0);
     const annual = Number(row.annualCharges || 0);
     const extra = Number(row.extraCharges || 0);
-    const includeMonthly = row.includeMonthlyInAdmission !== false;
-    const expectedSum = (includeMonthly ? tuition : 0) + reg + adm + exam + kit + dev + annual + extra;
+    const includeMonthly = true;
+    const expectedSum = tuition + reg + adm + exam + kit + dev + annual + extra;
+    const baseTotal = Number(row.totalWithTuition || 0);
     const cleanTotal =
-      Number(row.offerDiscountAmount || 0) > 0 && Number(row.totalWithTuition || 0) > 0
-        ? Number(row.totalWithTuition)
-        : expectedSum || Number(row.totalWithTuition || 0);
+      Number(row.offerDiscountAmount || 0) > 0 && baseTotal > 0
+        ? (row.includeMonthlyInAdmission === false ? baseTotal + tuition : baseTotal)
+        : expectedSum || baseTotal;
 
     const normalizedRow = {
       ...row,
@@ -5870,6 +5874,7 @@ function buildAskFeeClassPrompt(info) {
   const links = buildWebsiteLinks(info);
   return (
     `🎓 *Naya Admission & Class-wise Fee Hisab — ${info.schoolName}*\n\n` +
+    `📌 *Admission Fee Niyam:* Admission ke samay 1-Time Registration/Annual charges ke saath **1 Month ki Advance Monthly Tuition Fee** bhi lagegi _(aur Van lene par 1st Month Advance Van Fee)_.\n\n` +
     `Kripya batayein aapko *kis Class* me admission / fee ki jankari chahiye? *(Sirf usi class ka poora jod kar saaf hisab turant bhejunga)* 👇\n\n` +
     `• *Pre-Primary:* Nursery, LKG, UKG\n` +
     `• *Primary:* Class 1, Class 2, Class 3, Class 4, Class 5\n` +
@@ -5892,10 +5897,14 @@ function formatSingleClassAdmissionEstimate(row, info) {
   const annualExtra = Number(row.annualCharges || 0);
   const extraCharges = Number(row.extraCharges || 0);
   const customItems = Array.isArray(row.customItems) ? row.customItems : [];
-  const includeMonthlyInAdm = row.includeMonthlyInAdmission !== false;
-  const monthContrib = includeMonthlyInAdm ? tuition : 0;
+  const includeMonthlyInAdm = true;
+  const monthContrib = tuition;
   const computedSum = monthContrib + reg + explicitAdm + kit + dev + exam + annualExtra + extraCharges;
-  const totalFirstTime = Number(row.totalWithTuition || computedSum) || computedSum;
+  const rawTotal = Number(row.totalWithTuition || 0);
+  const totalFirstTime =
+    rawTotal > 0 && row.includeMonthlyInAdmission === false
+      ? rawTotal + tuition
+      : Number(rawTotal || computedSum) || computedSum;
   const oneTimeSum = reg + explicitAdm;
   const annualSum = kit + dev + exam + annualExtra + extraCharges;
   const gate = resolveBotBillingGate();
@@ -5924,19 +5933,19 @@ function formatSingleClassAdmissionEstimate(row, info) {
     (annualExtra > 0 ? `• Annual Charges: *₹${annualExtra}*\n` : "") +
     extraCustomLines +
     `\n` +
-    `3️⃣ *Mahine ki Padhai (Sirf 1 Month ki Fee — ${includeMonthlyInAdm ? "1st Month Shamil" : "Padhai Shuru Hone Par"}):*\n` +
-    `• Monthly Tuition Fee: *₹${tuition}/mahina*` +
-    (feeStartLabel ? `\n_(Monthly fee billing *${feeStartLabel}* se start hogi)_` : "") +
+    `3️⃣ *1 Month Advance Monthly Fee (Admission ke Samay Shamil):*\n` +
+    `• 1 Month Advance Tuition Fee: *₹${tuition}*` +
+    (feeStartLabel ? `\n_(Regular monthly fee billing *${feeStartLabel}* se start hogi; 1st month advance admission me shamil hai)_` : "") +
     `\n\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
     `💰 *Pehli Baar Admission par Kul Total (Sab Jod Kar): ₹${totalFirstTime}*\n` +
-    `_(1-Time ₹${oneTimeSum} + Annual ₹${annualSum}${includeMonthlyInAdm ? ` + 1 Month Tuition ₹${tuition}` : ""})_\n` +
+    `_(1-Time ₹${oneTimeSum} + Annual ₹${annualSum} + 1 Month Advance Tuition ₹${tuition})_\n` +
     `━━━━━━━━━━━━━━━━━━\n\n` +
     `📌 *Bilkul Saaf Hisab (Dhyaan Dein):*\n` +
-    `✅ *Admission ke samay sirf 1 Month ki Monthly Tuition Fee (₹${tuition}) saath me lagegi* — 3 ya 6 mahine ki ek saath nahi.\n` +
+    `✅ *Admission ke samay 1 Month ki Advance Monthly Tuition Fee (₹${tuition}) bhi saath me lagegi* — 3 ya 6 mahine ki ek saath nahi, sirf 1 month advance.\n` +
     `✅ *Registration / Admission Fee (₹${oneTimeSum}) sirf 1 baar lagti hai — har saal nahi lagegi.*\n` +
     `✅ *Annual Charges (₹${annualSum}) saal me ek baar hote hain.*\n` +
-    `✅ *Admission ke baad har mahine aapko sirf Monthly Tuition Fee (₹${tuition}/mahina) hi deni hogi!* _(Van suvidha optional hai)_\n\n` +
+    `✅ *Admission ke baad har mahine aapko sirf Monthly Tuition Fee (₹${tuition}/mahina) hi deni hogi!* _(Van suvidha optional hai; lene par 1st Month Advance Van Fee saath me lagegi)_\n\n` +
     `🎁 *Offers:* 10 tarikh tak monthly fee jama karne par 5% discount milta hai; Sibling (bhai-bahan) account me default OFF rahta hai aur admin dwara di gayi sibling chhoot (10%/Custom) sirf 5 tarikh tak jama karne par hi milti hai.\n` +
     `• Office Contact: *${info.contact}*\n\n` +
     `🚐 *Kya aapko School Van / Bus Suvidha chahiye ya nahi?*\n` +
@@ -6117,9 +6126,8 @@ function handleActiveVanInquiryReply({ chatKey, state, incomingText, info }) {
     awaitingVanInquiryMap.delete(chatKey);
     if (classRow) {
       const tuition = Number(classRow.tuitionFee || 0);
-      const includeMonthlyInAdm = classRow.includeMonthlyInAdmission !== false;
       const computedSum =
-        (includeMonthlyInAdm ? tuition : 0) +
+        tuition +
         Number(classRow.registrationFee || 0) +
         Number(classRow.admissionFee || 0) +
         Number(classRow.diaryKitTotal || 0) +
@@ -6127,14 +6135,18 @@ function handleActiveVanInquiryReply({ chatKey, state, incomingText, info }) {
         Number(classRow.examFee || 0) +
         Number(classRow.annualCharges || 0) +
         Number(classRow.extraCharges || 0);
-      const totalFirstTime = Number(classRow.totalWithTuition || computedSum) || computedSum;
+      const rawTotal = Number(classRow.totalWithTuition || 0);
+      const totalFirstTime =
+        rawTotal > 0 && classRow.includeMonthlyInAdmission === false
+          ? rawTotal + tuition
+          : Number(rawTotal || computedSum) || computedSum;
       return {
         handled: true,
         queryTag: "VAN_DECLINED",
         needsFollowup: false,
         reply:
           `✅ *Theek hai! Bina Van / Bus Suvidha ke Final Fee (${classRow.className}):*\n\n` +
-          `• 💰 *Admission ke Samay Kul Total:* *₹${totalFirstTime}* _(1 Month Tuition ₹${tuition} shamil)_\n` +
+          `• 💰 *Admission ke Samay Kul Total:* *₹${totalFirstTime}* _(1 Month Advance Tuition ₹${tuition} shamil)_\n` +
           `• 📅 *Uske Baad Har Mahine (Monthly Fee):* Sirf *₹${tuition}/mahina*\n\n` +
           `📝 *Online Admission Form:* ${links.admission}\n` +
           `📞 *Office Contact:* ${info.contact}\n` +
@@ -6187,9 +6199,8 @@ function handleActiveVanInquiryReply({ chatKey, state, incomingText, info }) {
     let classCalcBlock = "";
     if (classRow) {
       const tuition = Number(classRow.tuitionFee || 0);
-      const includeMonthlyInAdm = classRow.includeMonthlyInAdmission !== false;
       const computedSum =
-        (includeMonthlyInAdm ? tuition : 0) +
+        tuition +
         Number(classRow.registrationFee || 0) +
         Number(classRow.admissionFee || 0) +
         Number(classRow.diaryKitTotal || 0) +
@@ -6197,14 +6208,18 @@ function handleActiveVanInquiryReply({ chatKey, state, incomingText, info }) {
         Number(classRow.examFee || 0) +
         Number(classRow.annualCharges || 0) +
         Number(classRow.extraCharges || 0);
-      const totalFirstTime = Number(classRow.totalWithTuition || computedSum) || computedSum;
+      const rawTotal = Number(classRow.totalWithTuition || 0);
+      const totalFirstTime =
+        rawTotal > 0 && classRow.includeMonthlyInAdmission === false
+          ? rawTotal + tuition
+          : Number(rawTotal || computedSum) || computedSum;
       const totalWith1stMonthVan = totalFirstTime + vanFee;
       const totalMonthlyCombined = tuition + vanFee;
       classCalcBlock =
         `\n━━━━━━━━━━━━━━━━━━\n` +
         `🎓 *${classRow.className} + Van (${villageLookup.stopName}) Kul Hisab:*\n` +
-        `• Admission Package (1st Month Tuition ₹${tuition} Shamil): *₹${totalFirstTime}*\n` +
-        `• 1st Month Van Fee (${villageLookup.stopName}): *+ ₹${vanFee}*\n` +
+        `• Admission Package (1 Month Advance Tuition ₹${tuition} Shamil): *₹${totalFirstTime}*\n` +
+        `• 1st Month Advance Van Fee (${villageLookup.stopName}): *+ ₹${vanFee}*\n` +
         `• 💰 *Kul Total (Van ke saath): ₹${totalWith1stMonthVan}*\n` +
         `• 📅 *Agle Har Mahine Kul Monthly Fee:* *₹${totalMonthlyCombined}/mahina* _(Tuition ₹${tuition} + Van ₹${vanFee})_\n` +
         `━━━━━━━━━━━━━━━━━━\n`;
@@ -6507,10 +6522,13 @@ function buildFeeChartLines() {
         Number(r.developmentCharge || 0) +
         Number(r.annualCharges || 0) +
         Number(r.extraCharges || 0);
-      const includeMonthly = r.includeMonthlyInAdmission !== false;
-      const computedTotal = (includeMonthly ? tuition : 0) + regAdm + exam + kitDevAnnual;
-      const displayTotal = Number(r.totalWithTuition || computedTotal) || computedTotal;
-      return `• *${r.className}*: Monthly Tuition *₹${tuition}* | Reg/Adm ₹${regAdm} | Exam ₹${exam} | Kit/Dev/Annual ₹${kitDevAnnual} | Total ₹${displayTotal}${includeMonthly ? "" : " (Excl. Tuition)"}`;
+      const computedTotal = tuition + regAdm + exam + kitDevAnnual;
+      const rawTotal = Number(r.totalWithTuition || 0);
+      const displayTotal =
+        rawTotal > 0 && r.includeMonthlyInAdmission === false
+          ? rawTotal + tuition
+          : Number(rawTotal || computedTotal) || computedTotal;
+      return `• *${r.className}*: Monthly Tuition *₹${tuition}* | Reg/Adm ₹${regAdm} | Exam ₹${exam} | Kit/Dev/Annual ₹${kitDevAnnual} | Total (1 Mo Advance Shamil) ₹${displayTotal}`;
     })
     .join("\n");
 }
@@ -7572,7 +7590,7 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
   const feeChartContext = feeChartRows
     .map(
       (r) =>
-        `${r.className}: Tuition ₹${r.tuitionFee || 0}/mo, Reg ₹${r.registrationFee || 0}, Adm ₹${r.admissionFee || 0}, Exam ₹${r.examFee || 0}, Diary/Kit ₹${r.diaryKitTotal || 0}, Dev ₹${r.developmentCharge || 0}, Annual ₹${r.annualCharges || 0}, Extra ₹${r.extraCharges || 0}, First-Time Total ₹${r.totalWithTuition || 0}`
+        `${r.className}: Tuition ₹${r.tuitionFee || 0}/mo, 1-Mo Advance Tuition ₹${r.tuitionFee || 0} (Mandatory at Admission), Reg ₹${r.registrationFee || 0}, Adm ₹${r.admissionFee || 0}, Exam ₹${r.examFee || 0}, Diary/Kit ₹${r.diaryKitTotal || 0}, Dev ₹${r.developmentCharge || 0}, Annual ₹${r.annualCharges || 0}, Extra ₹${r.extraCharges || 0}, First-Time Total (incl. 1-Mo Advance) ₹${r.totalWithTuition || 0}`
     )
     .join(" | ");
   const billingGateInfo = resolveBotBillingGate();
@@ -7581,8 +7599,8 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     : "";
   dynamicContext += `\n[CLASS-WISE FEE CHART]: ${feeChartContext}\n(IMPORTANT RULE FOR ADMISSION FEES & VAN SUVIDHA:
 1. Hamesha App ke SYNCED FEE CHART ke exact values use karein — kabhi ₹0 na dikhayein jab values chart me maujood hon.
-2. Jab Class pata ho to SIRF usi 1 class ka saaf total breakdown dein aur saaf batayein ki Admission ke samay **sirf 1 month ki monthly tuition fee** saath me lagegi, Registration/Admission fee sirf 1 baar lagti hai, Annual/Kit/Exam saal me 1 baar, aur baaki har mahine sirf Monthly Tuition Fee hi lagegi.${billingGateContextNote}
-3. Naye admission ya fee ka hisab batane ke turant baad hamesha poochhein: "Kya aapko School Van / Bus suvidha chahiye ya nahi? Agar chahiye to apne Village / Gaon ka naam batayein, main uske hisab se Van ka monthly rate aur kul hisab bata dunga."
+2. Jab Class pata ho to SIRF usi 1 class ka saaf total breakdown dein aur HAMESHA saaf-saaf batayein ki **Admission ke samay 1 Month ki Advance Monthly Tuition Fee bhi saath me lagegi** (ye First-Time Total me shamil hai — 3 ya 6 mahine ki ek saath nahi, sirf 1 month advance). Registration/Admission fee sirf 1 baar lagti hai, Annual/Kit/Exam saal me 1 baar, aur baaki har mahine sirf Monthly Tuition Fee hi lagegi.${billingGateContextNote}
+3. Naye admission ya fee ka hisab batane ke turant baad hamesha poochhein: "Kya aapko School Van / Bus suvidha chahiye ya nahi? Agar chahiye to apne Village / Gaon ka naam batayein, main uske hisab se Van ka monthly rate aur kul hisab bata dunga (Van lene par 1st Month Advance Van Fee bhi admission ke samay lagegi)."
 4. Jab user apne village ka naam bataye to neeche [SYNCED BUS ROUTES & VILLAGE VAN RATES] me us village/stop ka exact rate dekh kar batayein (aur agar village list me na ho to nearby stops aur Office contact dein).)\n`;
 
   if (syncedSchoolUpiInfo?.upiId) {
@@ -7806,6 +7824,8 @@ function executeSchoolSearchTool({
     const rows = getActiveFeeChartRows();
     const matchedRow = classHint || query ? matchFeeChartRow(classHint || query, true) : null;
     result.feeChart = matchedRow ? [matchedRow] : rows;
+    result.admissionAdvanceFeeRule =
+      "Admission ke samay 1 Month ki Advance Monthly Tuition Fee bhi saath me lagti hai (First-Time Total me shamil; Van/Bus lene par 1st Month Advance Van Fee bhi lagegi).";
     result.discountPolicy = syncedDiscountInfo || null;
     result.upiInfo = syncedSchoolUpiInfo || null;
   }
@@ -8220,12 +8240,12 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
   }
 
   // Admission / Fee inquiry — smart disambiguation on bare "fee", or exact Class breakdown
-  if (/(?:\b(?:admission|admition|admiton|dakhila|namankan|fee|fees|feee|fe|fess|phis|dues?|baki|bakaya|paisa|paise|jama|hisab|charge|kharch|tuition|tution|monthly)\b|kitna\s*(?:lag|jama|baki|dena|fee|fees|paisa))/i.test(lower)) {
+  if (/(?:\b(?:admission|admition|admiton|dakhila|namankan|fee|fees|feee|fe|fess|phis|dues?|baki|bakaya|paisa|paise|jama|hisab|charge|kharch|tuition|tution|monthly|advance|adwance)\b|kitna\s*(?:lag|jama|baki|dena|fee|fees|paisa))/i.test(lower)) {
     if (/(all\s*class|sabhi\s*class|poora\s*(?:fee\s*)?chart|full\s*chart|complete\s*(?:fee\s*)?chart)/i.test(lower)) {
       return (
         `${greet}! 🙏 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n` +
         `${buildFeeChartLines()}\n\n` +
-        `📌 _Note: Registration fee sirf 1 baar lagti hai, aur saal ke baaki mahino me sirf Monthly Tuition Fee lagti hai._\n` +
+        `📌 _Note: Kul Total me Admission ke samay **1 Month ki Advance Monthly Tuition Fee** bhi shamil hai. Registration/Admission fee sirf 1 baar lagti hai, aur saal ke baaki mahino me sirf Monthly Tuition Fee lagti hai._\n` +
         `• Office Contact: *${info.contact}*\n` +
         `• 💰 *Fee Calculator:* ${links.fees}\n` +
         `• 📝 *Online Admission Form:* ${links.admission}\n` +
@@ -8242,7 +8262,7 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
     if (ck) {
       awaitingFeeClassMap.set(ck, { at: Date.now() });
     }
-    const isExplicitAdmission = /(new\s*admission|naya\s*admission|admission|admition|admiton|dakhila|namankan)/i.test(lower);
+    const isExplicitAdmission = /(new\s*admission|naya\s*admission|admission|admition|admiton|dakhila|namankan|advance|adwance)/i.test(lower);
     return isExplicitAdmission ? buildAskFeeClassPrompt(info) : buildVisitorFeeDisambiguationReply(info);
   }
 
@@ -8555,7 +8575,7 @@ async function parseAndExecuteActionTag({
           appBlock = formatSingleClassAdmissionEstimate(row, info);
         }
       } else if (askedAllClasses || !cleanReply) {
-        appBlock = `🎓 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n${buildFeeChartLines()}\n\n_Office: *${info.contact}* | Menu: *0*_`;
+        appBlock = `🎓 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n${buildFeeChartLines()}\n\n📌 _Note: Admission ke samay 1 Month ki Advance Monthly Tuition Fee bhi shamil hai._\n_Office: *${info.contact}* | Menu: *0*_`;
       }
     } else if ((dt === "STUDENT_CARD" || dt === "STUDENT_FEE") && isRegisteredParent && parentMatch) {
       appBlock =
@@ -11336,7 +11356,7 @@ async function startWhatsAppSlot(slotId) {
                 visitorFeeReply =
                   `${getIstGreeting()}! 🙏 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n` +
                   `${buildFeeChartLines()}\n\n` +
-                  `📌 _Note: Registration fee sirf 1 baar lagti hai, aur saal ke baaki mahino me sirf Monthly Tuition Fee lagti hai._\n` +
+                  `📌 _Note: Kul Total me Admission ke samay **1 Month ki Advance Monthly Tuition Fee** bhi shamil hai. Registration/Admission fee sirf 1 baar lagti hai, aur saal ke baaki mahino me sirf Monthly Tuition Fee lagti hai._\n` +
                   `• Office Contact: *${info.contact}*\n_Kisi 1 class ka poora hisab dekhne ke liye Class likhein, ya Menu ke liye *0* bhejein._`;
               } else if (matchedDirectClass) {
                 awaitingFeeClassMap.set(chatKey, { at: Date.now() });
