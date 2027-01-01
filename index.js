@@ -691,6 +691,7 @@ let chatStateFlushTimer = null;
 const lastBotReplyAt = new Map(); // chatKey -> epochMs
 const awaitingLeadCapture = new Map(); // chatKey -> { at: number }
 const awaitingFeeClassMap = new Map(); // chatKey -> { at: number }
+const awaitingVanInquiryMap = new Map(); // chatKey -> { at: number, step: "ASK_YES_NO" | "ASK_VILLAGE", classRow: any }
 const pendingAltVerification = new Map(); // chatKey -> { at: number, originalQuery: string }
 const verifiedAltSessions = new Map(); // chatKey -> { expiresAt: number, parentName: string, students: Array, verifiedFromPhone10: string }
 const nonTextCooldownMap = new Map(); // chatKey -> epochMs
@@ -5766,25 +5767,336 @@ function formatSingleClassAdmissionEstimate(row, info) {
     (annualExtra > 0 ? `• Annual Charges: *₹${annualExtra}*\n` : "") +
     extraCustomLines +
     `\n` +
-    `3️⃣ *Mahine ki Padhai (Monthly Tuition${includeMonthlyInAdm ? " — 1st Month Shamil" : " — Padhai Shuru Hone Ke Baad"}):*\n` +
+    `3️⃣ *Mahine ki Padhai (Sirf 1 Month ki Fee — ${includeMonthlyInAdm ? "1st Month Shamil" : "Padhai Shuru Hone Par"}):*\n` +
     `• Monthly Tuition Fee: *₹${tuition}/mahina*` +
     (feeStartLabel ? `\n_(Monthly fee billing *${feeStartLabel}* se start hogi)_` : "") +
     `\n\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
     `💰 *Pehli Baar Admission par Kul Total (Sab Jod Kar): ₹${totalFirstTime}*\n` +
-    `_(1-Time ₹${oneTimeSum} + Annual ₹${annualSum}${includeMonthlyInAdm ? ` + 1st Month Tuition ₹${tuition}` : ""})_\n` +
+    `_(1-Time ₹${oneTimeSum} + Annual ₹${annualSum}${includeMonthlyInAdm ? ` + 1 Month Tuition ₹${tuition}` : ""})_\n` +
     `━━━━━━━━━━━━━━━━━━\n\n` +
     `📌 *Bilkul Saaf Hisab (Dhyaan Dein):*\n` +
+    `✅ *Admission ke samay sirf 1 Month ki Monthly Tuition Fee (₹${tuition}) saath me lagegi* — 3 ya 6 mahine ki ek saath nahi.\n` +
     `✅ *Registration / Admission Fee (₹${oneTimeSum}) sirf 1 baar lagti hai — har saal nahi lagegi.*\n` +
     `✅ *Annual Charges (₹${annualSum}) saal me ek baar hote hain.*\n` +
-    `✅ *Admission ke baad saal ke baaki sabhi mahino me aapko sirf Monthly Tuition Fee (₹${tuition}/mahina) hi deni hogi!* _(Bus / Van optional hai)_\n\n` +
+    `✅ *Admission ke baad har mahine aapko sirf Monthly Tuition Fee (₹${tuition}/mahina) hi deni hogi!* _(Van suvidha optional hai)_\n\n` +
     `🎁 *Offers:* 10 tarikh tak monthly fee jama karne par 5% discount milta hai; Sibling (bhai-bahan) account me default OFF rahta hai aur admin dwara di gayi sibling chhoot (10%/Custom) sirf 5 tarikh tak jama karne par hi milti hai.\n` +
     `• Office Contact: *${info.contact}*\n\n` +
-    `✍️ *Doosri kisi Class ka fee dekhne ke liye Class likhein (jaise Class 8), ya Admission Callback ke liye apna Name, Student's Name, Class aur Village likh kar bhejein!*\n` +
+    `🚐 *Kya aapko School Van / Bus Suvidha chahiye ya nahi?*\n` +
+    `👉 Kripya *Haan* ya *Nahi* likh kar bhejein _(agar chahiye to seedha apne *Village / Gaon* ka naam bhi likh sakte hain — main uske hisab se Van ka monthly rate aur kul hisab bata dunga!)_\n\n` +
     `• 📝 *Online Admission Form:* ${links.admission}\n` +
     `• 💰 *Fee Calculator:* ${links.fees}\n` +
-    `_(Main Menu ke liye *0* bhejein)_`
+    `_(Doosri Class dekhne ke liye Class likhein, ya Main Menu ke liye *0* bhejein)_`
   );
+}
+
+function parseRouteStopsWithRates(route) {
+  const baseFee = Math.max(0, Number(route?.monthlyFee || 0));
+  if (Array.isArray(route?.stopDetails) && route.stopDetails.length > 0) {
+    return route.stopDetails
+      .filter((sd) => sd && String(sd.stopName || "").trim())
+      .map((sd) => ({
+        stopName: String(sd.stopName || "").trim(),
+        pickupTime: String(sd.pickupTime || "").trim(),
+        dropTime: String(sd.dropTime || "").trim(),
+        monthlyFee: Math.max(0, Number(sd.monthlyFee || baseFee || 0)),
+      }));
+  }
+  const rawStops = Array.isArray(route?.stops) ? route.stops : [];
+  return rawStops
+    .map((raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return null;
+      const feeMatch = s.match(/\[(?:₹|rs\.?)\s*(\d+)(?:\s*\/\s*mo)?\]/i);
+      const timeMatch = s.match(/\(([^)]+)\)\s*$/);
+      const stopName = s
+        .replace(/\[(?:₹|rs\.?)\s*\d+(?:\s*\/\s*mo)?\]/gi, "")
+        .replace(/\([^)]*\)\s*$/, "")
+        .trim();
+      return {
+        stopName: stopName || s,
+        pickupTime: timeMatch ? timeMatch[1].trim() : "",
+        dropTime: "",
+        monthlyFee: feeMatch ? Math.max(0, Number(feeMatch[1])) : baseFee,
+      };
+    })
+    .filter(Boolean);
+}
+
+function normalizeVillageMatchKey(raw = "") {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[()[\].,!?'"`:/\\-]+/g, " ")
+    .replace(
+      /\b(?:haan|han|ha|yes|ji|ok|okay|van|bus|transport|gaadi|suvidha|chahiye|chaiye|chahie|lena|lagwana|chalte|hai|h|mera|meri|mere|gaon|gaav|gav|village|gram|place|stop|stand|name|naam|se|ka|ki|ke|me|mein|par|pe|tak|rate|fee|fees|kitna|kitni|lagta|lagega|lagegi|batao|bataiye|bataye|please|plz|sir)\b/gi,
+      " "
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getSampleVillageStopNames(limit = 4) {
+  const routes = Array.isArray(syncedBusRoutes) ? syncedBusRoutes : [];
+  const names = [];
+  const seen = new Set();
+  for (const r of routes) {
+    for (const st of parseRouteStopsWithRates(r)) {
+      const name = String(st.stopName || "").trim();
+      if (!name || /school\s*main\s*gate|school\s*gate|campus|विद्यालय/i.test(name)) continue;
+      const key = name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        names.push(name);
+        if (names.length >= limit) return names;
+      }
+    }
+  }
+  return names;
+}
+
+function findVillageVanRate(queryText = "") {
+  const cleanedVillage = normalizeVillageMatchKey(queryText);
+  const rawLower = String(queryText || "").toLowerCase().trim();
+  const routes = Array.isArray(syncedBusRoutes) ? syncedBusRoutes : [];
+  if (!cleanedVillage && !rawLower) {
+    return { matched: false, cleanedVillage: "" };
+  }
+
+  const queryTokens = (cleanedVillage || rawLower).split(/\s+/).filter((t) => t.length >= 2);
+  let best = null;
+  let bestScore = 0;
+
+  for (const route of routes) {
+    const stops = parseRouteStopsWithRates(route);
+    for (const st of stops) {
+      if (!st.stopName || /school\s*main\s*gate|school\s*gate|campus|विद्यालय/i.test(st.stopName)) continue;
+      const stopNorm = st.stopName.toLowerCase().replace(/[()[\].,!?-]+/g, " ").replace(/\s+/g, " ").trim();
+      const routeNorm = String(route.routeName || "").toLowerCase().trim();
+      let score = 0;
+
+      if (cleanedVillage && stopNorm === cleanedVillage) {
+        score = 100;
+      } else if (cleanedVillage && (stopNorm.includes(cleanedVillage) || cleanedVillage.includes(stopNorm))) {
+        score = 88;
+      } else if (rawLower && stopNorm.length >= 3 && rawLower.includes(stopNorm)) {
+        score = 85;
+      } else {
+        const stopTokens = stopNorm.split(/\s+/).filter((t) => t.length >= 3);
+        for (const qt of queryTokens) {
+          for (const stTok of stopTokens) {
+            if (qt === stTok) {
+              score = Math.max(score, 80);
+            } else if (qt.length >= 4 && stTok.length >= 4 && (stTok.includes(qt) || qt.includes(stTok))) {
+              score = Math.max(score, 70);
+            } else if (qt.length >= 4 && stTok.length >= 4) {
+              const maxDist = qt.length >= 6 && stTok.length >= 6 ? 2 : 1;
+              if (levenshteinDistance(qt, stTok) <= maxDist) {
+                score = Math.max(score, 62);
+              }
+            }
+          }
+        }
+        if (score === 0 && cleanedVillage && cleanedVillage.length >= 4 && routeNorm.includes(cleanedVillage)) {
+          score = 55;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = {
+          matched: true,
+          score,
+          stopName: st.stopName,
+          pickupTime: st.pickupTime,
+          dropTime: st.dropTime,
+          monthlyFee: Math.max(0, Number(st.monthlyFee || route.monthlyFee || 0)),
+          routeName: route.routeName || route.busNumber || "School Van Route",
+          busNumber: route.busNumber || "",
+          driverName: route.driverName || "",
+          driverPhone: route.driverPhone || "",
+        };
+      }
+    }
+
+    if (stops.length === 0 && route.routeName) {
+      const rn = String(route.routeName).toLowerCase();
+      if (cleanedVillage && cleanedVillage.length >= 3 && rn.includes(cleanedVillage) && 50 > bestScore) {
+        bestScore = 50;
+        best = {
+          matched: true,
+          score: 50,
+          stopName: route.routeName,
+          pickupTime: "",
+          dropTime: "",
+          monthlyFee: Math.max(0, Number(route.monthlyFee || 0)),
+          routeName: route.routeName,
+          busNumber: route.busNumber || "",
+          driverName: route.driverName || "",
+          driverPhone: route.driverPhone || "",
+        };
+      }
+    }
+  }
+
+  if (best && bestScore >= 50) return best;
+  return { matched: false, cleanedVillage: cleanedVillage || String(queryText || "").trim() };
+}
+
+function handleActiveVanInquiryReply({ chatKey, state, incomingText, info }) {
+  const raw = String(incomingText || "").trim();
+  const clean = raw.toLowerCase().replace(/[!.,?🙏👍👌❤️]+/g, " ").replace(/\s+/g, " ").trim();
+  const links = buildWebsiteLinks(info);
+  const classRow = state?.classRow || null;
+
+  const isExplicitNo =
+    /^(?:no|nahi|nhi|nai|na|nope|ji\s*nahi|nahi\s*ji|bilkul\s*nahi|van\s*nahi|bus\s*nahi|nahi\s*chahiye|nhi\s*chahiye|not\s*needed|no\s*need|khud\s*aayeg[ae]|paidall?)$/i.test(
+      clean
+    ) ||
+    (/\b(?:nahi|nhi|nai|no)\b/i.test(clean) &&
+      !/\b(?:haan|han|ha|yes|chahiye|chaiye|gaon|village)\b/i.test(clean) &&
+      clean.split(/\s+/).length <= 5);
+
+  if (isExplicitNo) {
+    awaitingVanInquiryMap.delete(chatKey);
+    if (classRow) {
+      const tuition = Number(classRow.tuitionFee || 0);
+      const includeMonthlyInAdm = classRow.includeMonthlyInAdmission !== false;
+      const computedSum =
+        (includeMonthlyInAdm ? tuition : 0) +
+        Number(classRow.registrationFee || 0) +
+        Number(classRow.admissionFee || 0) +
+        Number(classRow.diaryKitTotal || 0) +
+        Number(classRow.developmentCharge || 0) +
+        Number(classRow.examFee || 0) +
+        Number(classRow.annualCharges || 0) +
+        Number(classRow.extraCharges || 0);
+      const totalFirstTime = Number(classRow.totalWithTuition || computedSum) || computedSum;
+      return {
+        handled: true,
+        queryTag: "VAN_DECLINED",
+        needsFollowup: false,
+        reply:
+          `✅ *Theek hai! Bina Van / Bus Suvidha ke Final Fee (${classRow.className}):*\n\n` +
+          `• 💰 *Admission ke Samay Kul Total:* *₹${totalFirstTime}* _(1 Month Tuition ₹${tuition} shamil)_\n` +
+          `• 📅 *Uske Baad Har Mahine (Monthly Fee):* Sirf *₹${tuition}/mahina*\n\n` +
+          `📝 *Online Admission Form:* ${links.admission}\n` +
+          `📞 *Office Contact:* ${info.contact}\n` +
+          `_(Main Menu ke liye *0* bhejein)_`,
+      };
+    }
+    return {
+      handled: true,
+      queryTag: "VAN_DECLINED",
+      needsFollowup: false,
+      reply:
+        `✅ *Theek hai!* Aap bina School Van suvidha ke admission kara sakte hain — admission ke baad har mahine sirf Class ke hisab se *Monthly Tuition Fee* hi lagegi.\n\n` +
+        `📝 *Online Admission Form:* ${links.admission}\n` +
+        `💰 *Fee Calculator:* ${links.fees}\n` +
+        `_(Kisi Class ka fee dekhne ke liye Class likhein, ya Menu ke liye *0* bhejein)_`,
+    };
+  }
+
+  const remainingVillage = normalizeVillageMatchKey(raw);
+  const isPureYesOnly =
+    !remainingVillage &&
+    /^(?:haan|han|ha|haa|yes|y|ji|ji\s*haan|ok|okay|h|chahiye|chaiye|chahie|van\s*chahiye|bus\s*chahiye|suvidha\s*chahiye|van\s*lena\s*hai|lagwana\s*hai)$/i.test(
+      clean
+    );
+
+  if (isPureYesOnly || (state?.step === "ASK_YES_NO" && !remainingVillage && /\b(haan|han|ha|yes|chahiye|chaiye|van|bus)\b/i.test(clean))) {
+    awaitingVanInquiryMap.set(chatKey, {
+      at: Date.now(),
+      step: "ASK_VILLAGE",
+      classRow,
+    });
+    const sampleStops = getSampleVillageStopNames(4);
+    const exampleHint = sampleStops.length > 0 ? ` _(jaise: ${sampleStops.join(", ")})_` : "";
+    return {
+      handled: true,
+      queryTag: "VAN_ASK_VILLAGE",
+      needsFollowup: false,
+      reply:
+        `🚐 *Bahut achha!* School Van / Bus suvidha uplabdh hai.\n\n` +
+        `📍 *Kripya apne Village / Gaon ka naam likh kar bhejein*${exampleHint} — main turant aapke village ke hisab se Van ka monthly rate aur kul fee hisab bata dunga!`,
+    };
+  }
+
+  // User provided a village name (either directly with Yes or during ASK_VILLAGE)
+  const villageLookup = findVillageVanRate(raw);
+  awaitingVanInquiryMap.delete(chatKey);
+
+  if (villageLookup.matched && villageLookup.monthlyFee > 0) {
+    const vanFee = Number(villageLookup.monthlyFee || 0);
+    let classCalcBlock = "";
+    if (classRow) {
+      const tuition = Number(classRow.tuitionFee || 0);
+      const includeMonthlyInAdm = classRow.includeMonthlyInAdmission !== false;
+      const computedSum =
+        (includeMonthlyInAdm ? tuition : 0) +
+        Number(classRow.registrationFee || 0) +
+        Number(classRow.admissionFee || 0) +
+        Number(classRow.diaryKitTotal || 0) +
+        Number(classRow.developmentCharge || 0) +
+        Number(classRow.examFee || 0) +
+        Number(classRow.annualCharges || 0) +
+        Number(classRow.extraCharges || 0);
+      const totalFirstTime = Number(classRow.totalWithTuition || computedSum) || computedSum;
+      const totalWith1stMonthVan = totalFirstTime + vanFee;
+      const totalMonthlyCombined = tuition + vanFee;
+      classCalcBlock =
+        `\n━━━━━━━━━━━━━━━━━━\n` +
+        `🎓 *${classRow.className} + Van (${villageLookup.stopName}) Kul Hisab:*\n` +
+        `• Admission Package (1st Month Tuition ₹${tuition} Shamil): *₹${totalFirstTime}*\n` +
+        `• 1st Month Van Fee (${villageLookup.stopName}): *+ ₹${vanFee}*\n` +
+        `• 💰 *Kul Total (Van ke saath): ₹${totalWith1stMonthVan}*\n` +
+        `• 📅 *Agle Har Mahine Kul Monthly Fee:* *₹${totalMonthlyCombined}/mahina* _(Tuition ₹${tuition} + Van ₹${vanFee})_\n` +
+        `━━━━━━━━━━━━━━━━━━\n`;
+    }
+
+    return {
+      handled: true,
+      queryTag: "VAN_VILLAGE_RATE",
+      needsFollowup: false,
+      reply:
+        `🚐 *${villageLookup.stopName} — School Van / Bus Rate (${info.schoolName})*\n\n` +
+        `• 📍 *Village / Stop:* *${villageLookup.stopName}*\n` +
+        `• 🚌 *Route / Bus:* ${villageLookup.routeName}${villageLookup.busNumber ? ` (${villageLookup.busNumber})` : ""}\n` +
+        (villageLookup.pickupTime
+          ? `• ⏰ *Timing:* Pick ${villageLookup.pickupTime}${villageLookup.dropTime ? ` · Drop ${villageLookup.dropTime}` : ""}\n`
+          : "") +
+        `• 💳 *Monthly Van Rate:* *₹${vanFee}/mahina*\n` +
+        classCalcBlock +
+        `\n📝 *Online Admission Form:* ${links.admission}\n` +
+        `📞 *Office Contact:* ${info.contact}\n` +
+        `_(Kisi aur village ya class ka hisab dekhne ke liye likhein, ya Menu ke liye *0* bhejein)_`,
+    };
+  }
+
+  // Village not found in configured stops OR fee not entered yet on that stop
+  const villageDisplay = villageLookup.matched
+    ? villageLookup.stopName
+    : villageLookup.cleanedVillage
+    ? villageLookup.cleanedVillage.replace(/\b\w/g, (ch) => ch.toUpperCase())
+    : raw;
+  const routesSummary =
+    Array.isArray(syncedBusRoutes) && syncedBusRoutes.length > 0
+      ? `\n\n🚌 *Abhi Uplabdh School Van Routes & Stops:*\n${buildBusRoutesLines()}`
+      : "";
+
+  return {
+    handled: true,
+    queryTag: "VAN_VILLAGE_FOLLOWUP",
+    needsFollowup: true,
+    reply:
+      `📍 *Village: ${villageDisplay}* note kar liya gaya hai! 🙏\n\n` +
+      (villageLookup.matched
+        ? `*${villageLookup.stopName}* hamare *${villageLookup.routeName}* route par hai, lekin iska monthly Van rate abhi app me set nahi hai.\n`
+        : `Abhi *${villageDisplay}* ka exact Van rate online list me nahi dikh raha hai (Van ki doori aur route ke hisab se monthly rate tay hota hai).\n`) +
+      `📞 Office (*${info.contact}*) ya Sir jald hi aapko *${villageDisplay}* ka exact Van rate confirm kar denge.` +
+      routesSummary +
+      `\n\n📝 *Online Admission Form:* ${links.admission}\n` +
+      `_(Menu ke liye *0* bhejein)_`,
+  };
 }
 
 function scheduleChatStatePersist() {
@@ -6222,11 +6534,36 @@ function formatTeachersReply(queryText = "", preferredClasses = []) {
   );
 }
 
-function formatBusRoutesQueryReply(queryText = "") {
+function formatBusRoutesQueryReply(queryText = "", chatKey = "") {
   const info = getSchoolInfoVars();
   const routes = Array.isArray(syncedBusRoutes) ? syncedBusRoutes : [];
+  const villageHit = findVillageVanRate(queryText);
+  if (villageHit.matched && villageHit.monthlyFee > 0) {
+    if (chatKey) awaitingVanInquiryMap.delete(chatKey);
+    const links = buildWebsiteLinks(info);
+    return (
+      `${getIstGreeting()}! 🙏 *${villageHit.stopName} — School Van / Bus Rate (${info.schoolName})*\n\n` +
+      `• 📍 *Village / Stop:* *${villageHit.stopName}*\n` +
+      `• 🚌 *Route / Bus:* ${villageHit.routeName}${villageHit.busNumber ? ` (${villageHit.busNumber})` : ""}\n` +
+      (villageHit.pickupTime
+        ? `• ⏰ *Timing:* Pick ${villageHit.pickupTime}${villageHit.dropTime ? ` · Drop ${villageHit.dropTime}` : ""}\n`
+        : "") +
+      `• 💳 *Monthly Van Rate:* *₹${villageHit.monthlyFee}/mahina*\n\n` +
+      `📝 *Online Admission Form:* ${links.admission}\n` +
+      `_Kisi Class ka poora fee hisab (1st Month + Van ke saath) dekhne ke liye Class likhein, ya Menu ke liye *0* bhejein._`
+    );
+  }
+
+  if (chatKey) {
+    awaitingVanInquiryMap.set(chatKey, { at: Date.now(), step: "ASK_VILLAGE", classRow: null });
+  }
+  const sampleStops = getSampleVillageStopNames(4);
+  const villageAskLine =
+    `\n\n📍 *Apne Village / Gaon ka naam likh kar bhejein*` +
+    `${sampleStops.length > 0 ? ` _(jaise: ${sampleStops.join(", ")})_` : ""} — main aapke gaon ka exact monthly Van rate bata dunga!`;
+
   if (routes.length === 0) {
-    return `${getIstGreeting()}! 🙏 *${info.schoolName} Bus / Van:*\n${buildBusRoutesLines()}\n\nOffice: *${info.contact}* | _Menu: *0*_`;
+    return `${getIstGreeting()}! 🙏 *${info.schoolName} Bus / Van:*\n${buildBusRoutesLines()}${villageAskLine}\n\nOffice: *${info.contact}* | _Menu: *0*_`;
   }
   const qWords = extractCleanTokens(queryText, 3);
   let matched = [];
@@ -6248,7 +6585,7 @@ function formatBusRoutesQueryReply(queryText = "") {
   return (
     `${getIstGreeting()}! 🙏 *${info.schoolName} — Bus / Van Routes` +
     `${matched.length > 0 ? " (Aapke Gaon ke Liye)" : ""}:*\n\n` +
-    `${lines}\n\n_Gaon ka naam likh kar route check karein ya Menu ke liye *0* bhejein._`
+    `${lines}${villageAskLine}\n_Menu ke liye *0* bhejein._`
   );
 }
 
@@ -7075,7 +7412,11 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
   const billingGateContextNote = billingGateInfo.effectiveFeeStartMonth
     ? ` Monthly fee billing starts from ${billingGateInfo.effectiveFeeStartMonth}.`
     : "";
-  dynamicContext += `\n[CLASS-WISE FEE CHART]: ${feeChartContext}\n(IMPORTANT RULE FOR ADMISSION FEES: Hamesha App ke SYNCED FEE CHART ke exact values use karein — kabhi ₹0 na dikhayein jab values chart me maujood hon. Jab Class pata ho to SIRF usi 1 class ka saaf total breakdown dein aur batayein ki Registration/Admission fee sirf 1 baar lagti hai har saal nahi, Annual/Kit/Exam saal me ek baar, aur baaki poore saal sirf Monthly Tuition Fee hi lagti hai.${billingGateContextNote})\n`;
+  dynamicContext += `\n[CLASS-WISE FEE CHART]: ${feeChartContext}\n(IMPORTANT RULE FOR ADMISSION FEES & VAN SUVIDHA:
+1. Hamesha App ke SYNCED FEE CHART ke exact values use karein — kabhi ₹0 na dikhayein jab values chart me maujood hon.
+2. Jab Class pata ho to SIRF usi 1 class ka saaf total breakdown dein aur saaf batayein ki Admission ke samay **sirf 1 month ki monthly tuition fee** saath me lagegi, Registration/Admission fee sirf 1 baar lagti hai, Annual/Kit/Exam saal me 1 baar, aur baaki har mahine sirf Monthly Tuition Fee hi lagegi.${billingGateContextNote}
+3. Naye admission ya fee ka hisab batane ke turant baad hamesha poochhein: "Kya aapko School Van / Bus suvidha chahiye ya nahi? Agar chahiye to apne Village / Gaon ka naam batayein, main uske hisab se Van ka monthly rate aur kul hisab bata dunga."
+4. Jab user apne village ka naam bataye to neeche [SYNCED BUS ROUTES & VILLAGE VAN RATES] me us village/stop ka exact rate dekh kar batayein (aur agar village list me na ho to nearby stops aur Office contact dein).)\n`;
 
   if (syncedSchoolUpiInfo?.upiId) {
     dynamicContext += `\n[ONLINE FEE PAYMENT / OFFICIAL UPI]: Official School UPI ID: ${syncedSchoolUpiInfo.upiId} (${syncedSchoolUpiInfo.payeeName || getSchoolInfoVars().schoolName}) | Online Fee Portal: ${syncedSchoolUpiInfo.portalUrl || getSchoolInfoVars().portalUrl}. (Agar parent online fee pay karna chahe to UPI ID batayein aur payment ke baad screenshot yahin WhatsApp par bhejne ko kahein.)\n`;
@@ -7083,13 +7424,15 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
 
   if (Array.isArray(syncedBusRoutes) && syncedBusRoutes.length > 0) {
     const busText = syncedBusRoutes
-      .slice(0, 8)
-      .map(
-        (b) =>
-          `${b.routeName || b.busNumber} (Driver: ${b.driverName || "Staff"} ${b.driverPhone || ""}, Fee: ₹${b.monthlyFee || 0}/mo, Stops: ${(b.stops || []).join(", ")})`
-      )
+      .slice(0, 12)
+      .map((b) => {
+        const stopRates = parseRouteStopsWithRates(b)
+          .map((sd) => `${sd.stopName}: ₹${sd.monthlyFee || b.monthlyFee || 0}/mo${sd.pickupTime ? ` (${sd.pickupTime})` : ""}`)
+          .join("; ");
+        return `${b.routeName || b.busNumber} (Driver: ${b.driverName || "Staff"} ${b.driverPhone || ""}, Route Default Fee: ₹${b.monthlyFee || 0}/mo, Village/Stops: ${stopRates || (b.stops || []).join(", ")})`;
+      })
       .join(" | ");
-    dynamicContext += `\n[SYNCED BUS ROUTES]: ${busText}\n`;
+    dynamicContext += `\n[SYNCED BUS ROUTES & VILLAGE VAN RATES]: ${busText}\n`;
   }
 
   const publishedTimetables = Array.isArray(syncedExamTimetables)
@@ -7724,6 +8067,9 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
     }
     const matched = matchFeeChartRow(incomingText, false);
     if (matched) {
+      if (ck) {
+        awaitingVanInquiryMap.set(ck, { at: Date.now(), step: "ASK_YES_NO", classRow: matched });
+      }
       return formatSingleClassAdmissionEstimate(matched, info);
     }
     if (ck) {
@@ -7734,7 +8080,7 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
   }
 
   if (/(bus|van|transport|gaadi|stop|route)/i.test(lower)) {
-    return formatBusRoutesQueryReply(incomingText);
+    return formatBusRoutesQueryReply(incomingText, ck);
   }
 
   if (/(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|school\s*kab\s*chalu)/i.test(lower)) {
@@ -9580,7 +9926,9 @@ async function startWhatsAppSlot(slotId) {
           }
 
           // Rule 3c: Strict Private/Personal Message Shield (silently pause 24h; NEVER reply or forward to other members)
-          if (!isWhitelistedStaff && incomingText && looksLikePrivatePersonalMessage(incomingText)) {
+          const pendingVanForShield = awaitingVanInquiryMap.get(chatKey);
+          const hasActiveVanForShield = Boolean(pendingVanForShield && Date.now() - pendingVanForShield.at < 25 * 60 * 1000);
+          if (!isWhitelistedStaff && !hasActiveVanForShield && incomingText && looksLikePrivatePersonalMessage(incomingText)) {
             const pause24hMs = 24 * 60 * 60 * 1000;
             humanPausedUntil.set(chatKey, Math.max(humanPausedUntil.get(chatKey) || 0, Date.now() + pause24hMs));
             scheduleChatStatePersist();
@@ -10421,6 +10769,7 @@ async function startWhatsAppSlot(slotId) {
               const pause24hMs = 24 * 60 * 60 * 1000;
               humanPausedUntil.set(chatKey, Math.max(humanPausedUntil.get(chatKey) || 0, Date.now() + pause24hMs));
               awaitingFeeClassMap.delete(chatKey);
+              awaitingVanInquiryMap.delete(chatKey);
               awaitingLeadCapture.delete(chatKey);
               scheduleChatStatePersist();
               const statusNote = getActiveSirStatusNote();
@@ -10515,6 +10864,69 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
+          // Rule 7b: Interactive Van Suvidha (Yes/No) & Village-Wise Rate Calculator
+          const pendingVanState = awaitingVanInquiryMap.get(chatKey);
+          const hasActiveVanState = Boolean(pendingVanState && Date.now() - pendingVanState.at < 25 * 60 * 1000);
+          if (pendingVanState && !hasActiveVanState) {
+            awaitingVanInquiryMap.delete(chatKey);
+          }
+          if (
+            hasActiveVanState &&
+            !isWhitelistedStaff &&
+            !isRegisteredParent &&
+            effectiveIncomingText &&
+            !isGreetingOrMenuCommand(effectiveIncomingText) &&
+            parseMenuOptionChoice(effectiveIncomingText) === null
+          ) {
+            const vTxtLower = effectiveIncomingText.toLowerCase().trim();
+            const isUnrelatedTopic =
+              /\b(?:solve|question|sawal|answer|homework|math|science|teacher|madam|timetable|exam|result|marks|holiday|chhutti|chutti|notice|pdf|slip|receipt|rasid|admit|marksheet|address|pata|app\s*link|apk)\b/i.test(
+                vTxtLower
+              ) ||
+              (vTxtLower.includes("?") && !/\b(?:van|bus|rate|gaon|village|suvidha)\b/i.test(vTxtLower)) ||
+              Boolean(matchFeeChartRow(effectiveIncomingText, true) && vTxtLower.split(/\s+/).length <= 3);
+
+            const isYesNoOrVanText =
+              /^(?:haan|han|ha|haa|yes|y|ji|ji\s*haan|ok|okay|h|no|nahi|nhi|nai|na|nope|ji\s*nahi|van\s*nahi|bus\s*nahi|nahi\s*chahiye|chahiye|chaiye|chahie|van\s*chahiye|bus\s*chahiye)$/i.test(
+                vTxtLower.replace(/[!.,?]+/g, "").trim()
+              ) ||
+              /\b(?:van|bus|suvidha|gaon|gaav|gav|village|gram)\b/i.test(vTxtLower) ||
+              findVillageVanRate(effectiveIncomingText).matched;
+
+            const shouldInterceptVanTurn =
+              !isUnrelatedTopic &&
+              (pendingVanState.step === "ASK_VILLAGE"
+                ? vTxtLower.split(/\s+/).length <= 8
+                : isYesNoOrVanText);
+
+            if (shouldInterceptVanTurn) {
+              const vanOutcome = handleActiveVanInquiryReply({
+                chatKey,
+                state: pendingVanState,
+                incomingText: effectiveIncomingText,
+                info: getSchoolInfoVars(),
+              });
+              if (vanOutcome?.handled && vanOutcome.reply) {
+                const finalVanReply = verifiedBannerPrefix + vanOutcome.reply;
+                await sendAndTrack(finalVanReply);
+                recordChatHistoryTurn(chatKey, incomingText, finalVanReply);
+                recordChatLog({
+                  slotId,
+                  phone: senderPhone10,
+                  senderName: senderName || "Visitor",
+                  senderType: "VISITOR",
+                  queryType: vanOutcome.queryTag || "VAN_INQUIRY",
+                  incomingText,
+                  replyPreview: finalVanReply,
+                  needsFollowup: Boolean(vanOutcome.needsFollowup),
+                });
+                continue;
+              }
+            } else if (isUnrelatedTopic) {
+              awaitingVanInquiryMap.delete(chatKey);
+            }
+          }
+
           // Rule 7c: Interactive Class-Wise Fee Estimator (ONLY when Menu Option 1 asked Class and user replied with a pure Class token)
           const matchedPromptClassRow =
             hasActiveFeeClassPrompt &&
@@ -10527,6 +10939,7 @@ async function startWhatsAppSlot(slotId) {
               : null;
           if (matchedPromptClassRow) {
             awaitingFeeClassMap.set(chatKey, { at: Date.now() });
+            awaitingVanInquiryMap.set(chatKey, { at: Date.now(), step: "ASK_YES_NO", classRow: matchedPromptClassRow });
             const classFeeReply = formatSingleClassAdmissionEstimate(matchedPromptClassRow, getSchoolInfoVars());
             await sendAndTrack(verifiedBannerPrefix + classFeeReply);
             recordChatHistoryTurn(chatKey, incomingText, classFeeReply);
@@ -10635,6 +11048,7 @@ async function startWhatsAppSlot(slotId) {
 
           if (isGreetingOrMenuCommand(effectiveIncomingText)) {
             awaitingFeeClassMap.delete(chatKey);
+            awaitingVanInquiryMap.delete(chatKey);
             awaitingLeadCapture.delete(chatKey);
             const nowMs = Date.now();
             const lastWelcomePdfAt = welcomePdf2027SentAt.get(chatKey) || 0;
@@ -10748,6 +11162,7 @@ async function startWhatsAppSlot(slotId) {
                   `• Office Contact: *${info.contact}*\n_Kisi 1 class ka poora hisab dekhne ke liye Class likhein, ya Menu ke liye *0* bhejein._`;
               } else if (matchedDirectClass) {
                 awaitingFeeClassMap.set(chatKey, { at: Date.now() });
+                awaitingVanInquiryMap.set(chatKey, { at: Date.now(), step: "ASK_YES_NO", classRow: matchedDirectClass });
                 visitorFeeReply = formatSingleClassAdmissionEstimate(matchedDirectClass, getSchoolInfoVars());
               } else {
                 awaitingFeeClassMap.set(chatKey, { at: Date.now() });
@@ -10864,6 +11279,7 @@ async function startWhatsAppSlot(slotId) {
               )
             ) {
               awaitingFeeClassMap.set(chatKey, { at: Date.now() });
+              awaitingVanInquiryMap.set(chatKey, { at: Date.now(), step: "ASK_YES_NO", classRow: matchedClassFeeRow });
               zeroCallReply = formatSingleClassAdmissionEstimate(matchedClassFeeRow, getSchoolInfoVars());
               zeroCallTag = "FEE_CLASS_ZERO";
             } else if (!hasStudentOrVerifyContext && qLower.split(/\s+/).length <= 8) {
@@ -10880,7 +11296,7 @@ async function startWhatsAppSlot(slotId) {
                 zeroCallReply = formatAddressContactReply();
                 zeroCallTag = "ADDRESS_ZERO";
               } else if (/(bus|van|transport|gaadi|stop|route)/i.test(qLower) && !/(fee|admission|discount)/i.test(qLower)) {
-                zeroCallReply = formatBusRoutesQueryReply(effectiveIncomingText);
+                zeroCallReply = formatBusRoutesQueryReply(effectiveIncomingText, chatKey);
                 zeroCallTag = "BUS_ZERO";
               } else if (/(notice|holiday|chhutti\s*hai|chutti\s*hai|kab\s*band|kab\s*khulega)/i.test(qLower)) {
                 zeroCallReply = formatHolidaysAndNoticesReply();
@@ -11064,6 +11480,27 @@ async function startWhatsAppSlot(slotId) {
           if (aiReply) {
             const fullAiReply = verifiedBannerPrefix + aiReply;
             await sendAndTrack(fullAiReply);
+            if (!isRegisteredParent && !isWhitelistedStaff) {
+              const aiLower = String(aiReply || "").toLowerCase();
+              const inferredClass =
+                matchFeeChartRow(effectiveIncomingText, false) ||
+                matchFeeChartRow(aiReply, false) ||
+                awaitingVanInquiryMap.get(chatKey)?.classRow ||
+                null;
+              if (/(?:village|gaon|gaav|gram)\s*(?:ka\s*)?naam/i.test(aiLower)) {
+                awaitingVanInquiryMap.set(chatKey, {
+                  at: Date.now(),
+                  step: "ASK_VILLAGE",
+                  classRow: inferredClass,
+                });
+              } else if (/(?:van|bus)\s*(?:suvidha|facility)?\s*chahiye/i.test(aiLower)) {
+                awaitingVanInquiryMap.set(chatKey, {
+                  at: Date.now(),
+                  step: "ASK_YES_NO",
+                  classRow: inferredClass,
+                });
+              }
+            }
             if (aiOutcome?.geminiFailed) {
               recordChatHistoryTurn(chatKey, incomingText, fullAiReply);
             }
