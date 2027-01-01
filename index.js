@@ -5621,14 +5621,164 @@ function formatPauseDurationLabel(mins) {
   return `${m} minute`;
 }
 
+const FEE_CHART_ORDER_MAP = {
+  NURSERY: 0,
+  LKG: 1,
+  UKG: 2,
+  1: 3, 2: 4, 3: 5, 4: 6, 5: 7, 6: 8, 7: 9, 8: 10, 9: 11, 10: 12, 11: 13, 12: 14,
+};
+
+function canonicalFeeChartKey(className) {
+  let s = String(className || "")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/section\s*[a-z0-9]+/g, " ")
+    .replace(/\bsec\s*[a-z0-9]+/g, " ")
+    .replace(/class|cls|std|grade|kaksha/g, " ")
+    .replace(/[^a-z0-9.]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "";
+  const compact = s.replace(/[\s.]/g, "");
+  if (
+    compact.includes("nursery") ||
+    compact.includes("nursary") ||
+    compact === "nur" ||
+    compact.startsWith("nur") ||
+    compact === "nc" ||
+    compact === "pg" ||
+    compact.includes("playgroup")
+  ) {
+    return "NURSERY";
+  }
+  if (compact === "lkg" || compact === "kg1" || compact === "kgi" || compact === "lowerkg") {
+    return "LKG";
+  }
+  if (compact === "ukg" || compact === "kg2" || compact === "kgii" || compact === "upperkg" || compact === "kg") {
+    return "UKG";
+  }
+  const romanToNum = {
+    i: "1", ii: "2", iii: "3", iv: "4", v: "5",
+    vi: "6", vii: "7", viii: "8", ix: "9", x: "10", xi: "11", xii: "12",
+  };
+  const firstTok = s.split(" ")[0].replace(/\./g, "");
+  if (romanToNum[firstTok]) return romanToNum[firstTok];
+  const numMatch = s.match(/\b(1[0-2]|[1-9])\b/);
+  if (numMatch) return numMatch[1];
+  return compact.toUpperCase();
+}
+
+function isCorruptedLakhFeeRow(row) {
+  if (!row || typeof row !== "object") return true;
+  const adm = Number(row.admissionFee || 0);
+  const reg = Number(row.registrationFee || 0);
+  const tuition = Number(row.tuitionFee || 0);
+  const kit = Number(row.diaryKitTotal || 0);
+  const dev = Number(row.developmentCharge || 0);
+  const annual = Number(row.annualCharges || 0);
+  const total = Number(row.totalWithTuition || 0);
+  if (adm >= 25000 || reg >= 10000 || tuition >= 10000 || kit >= 20000 || annual >= 15000 || dev >= 20000) {
+    return true;
+  }
+  if (total >= 35000 || (tuition <= 2500 && total >= 20000)) {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeAndMergeFeeChart(rawRows) {
+  const input = Array.isArray(rawRows) ? rawRows : [];
+  const defaultByKey = new Map();
+  for (const defRow of DEFAULT_FEE_CHART) {
+    const k = canonicalFeeChartKey(defRow.className);
+    if (k) defaultByKey.set(k, defRow);
+  }
+
+  const byKey = new Map();
+  for (const row of input) {
+    if (!row || !row.className) continue;
+    const key = canonicalFeeChartKey(row.className);
+    if (!key) continue;
+    if (isCorruptedLakhFeeRow(row)) continue;
+
+    const defMatch = defaultByKey.get(key);
+    const tuition = Number(row.tuitionFee || 0);
+    const reg = Number(row.registrationFee || 0);
+    const adm = Number(row.admissionFee || 0);
+    const exam = Number(row.examFee || 0);
+    const kit = Number(row.diaryKitTotal || 0);
+    const dev = Number(row.developmentCharge || 0);
+    const annual = Number(row.annualCharges || 0);
+    const extra = Number(row.extraCharges || 0);
+    const includeMonthly = row.includeMonthlyInAdmission !== false;
+    const expectedSum = (includeMonthly ? tuition : 0) + reg + adm + exam + kit + dev + annual + extra;
+    const cleanTotal =
+      Number(row.offerDiscountAmount || 0) > 0 && Number(row.totalWithTuition || 0) > 0
+        ? Number(row.totalWithTuition)
+        : expectedSum || Number(row.totalWithTuition || 0);
+
+    const normalizedRow = {
+      ...row,
+      className: defMatch?.className || row.className,
+      tuitionFee: tuition,
+      registrationFee: reg,
+      admissionFee: adm,
+      examFee: exam,
+      diaryKitTotal: kit,
+      developmentCharge: dev,
+      annualCharges: annual,
+      extraCharges: extra,
+      includeMonthlyInAdmission: includeMonthly,
+      totalWithTuition: cleanTotal,
+    };
+
+    const score =
+      (defMatch && String(row.className).trim().toLowerCase() === defMatch.className.toLowerCase() ? 4 : 0) +
+      (exam > 0 ? 2 : 0) +
+      (kit + dev > 0 ? 2 : 0) +
+      (tuition > 0 ? 1 : 0) +
+      (includeMonthly ? 1 : 0);
+
+    const prev = byKey.get(key);
+    if (!prev || score > prev.score) {
+      byKey.set(key, { row: normalizedRow, score });
+    }
+  }
+
+  // Always backfill any missing Nursery .. Class X rows from official chart (especially Class 5-10 if old sync truncated at 20)
+  for (const [key, defRow] of defaultByKey.entries()) {
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        row: {
+          ...defRow,
+          admissionFee: Number(defRow.admissionFee || 0),
+          annualCharges: Number(defRow.annualCharges || 0),
+          extraCharges: Number(defRow.extraCharges || 0),
+          includeMonthlyInAdmission: true,
+        },
+        score: 0,
+      });
+    }
+  }
+
+  return Array.from(byKey.entries())
+    .sort((a, b) => {
+      const oa = FEE_CHART_ORDER_MAP[a[0]] ?? 999;
+      const ob = FEE_CHART_ORDER_MAP[b[0]] ?? 999;
+      if (oa !== ob) return oa - ob;
+      return String(a[1].row.className || "").localeCompare(String(b[1].row.className || ""));
+    })
+    .map((entry) => entry[1].row);
+}
+
 function getActiveFeeChartRows() {
-  return Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
+  return sanitizeAndMergeFeeChart(syncedFeeChart);
 }
 
 function matchFeeChartRow(queryText, allowBareNumber = false) {
   const raw = String(queryText || "").toLowerCase().trim();
   if (!raw) return null;
-  const cleaned = raw.replace(/\./g, "").replace(/[₹,?!]/g, " ").trim();
+  const cleaned = raw.replace(/\./g, "").replace(/[₹,?!]/g, " ").replace(/\s+/g, " ").trim();
   const rows = getActiveFeeChartRows();
 
   const hindiOrdMap = {
@@ -5640,16 +5790,16 @@ function matchFeeChartRow(queryText, allowBareNumber = false) {
     chhathi: "6", chhati: "6", sixth: "6",
     satvi: "7", saatvi: "7", seventh: "7",
     athvi: "8", aathvi: "8", eighth: "8",
-    nauvi: "9", ninth: "9",
+    nauvi: "9", nauwi: "9", ninth: "9",
     dasvi: "10", daswi: "10", tenth: "10",
   };
 
   let tok = "";
-  if (/\b(nursery|nursary|nur|nursry)\b/i.test(cleaned)) {
+  if (/\b(nursery|nursary|nur|nursry|nc|playgroup)\b/i.test(cleaned)) {
     tok = "nursery";
-  } else if (/\b(lkg|l\s*k\s*g)\b/i.test(cleaned)) {
+  } else if (/\b(lkg|l\s*k\s*g|kg\s*1|kg1)\b/i.test(cleaned)) {
     tok = "lkg";
-  } else if (/\b(ukg|u\s*k\s*g)\b/i.test(cleaned)) {
+  } else if (/\b(ukg|u\s*k\s*g|kg\s*2|kg2)\b/i.test(cleaned)) {
     tok = "ukg";
   } else {
     for (const [word, num] of Object.entries(hindiOrdMap)) {
@@ -5662,22 +5812,42 @@ function matchFeeChartRow(queryText, allowBareNumber = false) {
 
   if (!tok) {
     const classExplicit = cleaned.match(
-      /(?:class|cls|std|kaksha|कक्षा)\s*[-:]?\s*(10|9|8|7|6|5|4|3|2|1|ix|viii|vii|vi|iv|v|iii|ii|i|x)\b/i
+      /(?:class|cls|std|grade|kaksha|कक्षा)\s*[-:]?\s*(12|11|10|9|8|7|6|5|4|3|2|1|xii|xi|ix|viii|vii|vi|iv|v|iii|ii|i|x)\b/i
     );
     if (classExplicit) {
       tok = classExplicit[1].toLowerCase();
     }
   }
 
+  // Reversed phrasing: "9 class", "10 class", "9th class", "10th class", "ix class", "x class"
   if (!tok) {
-    const ordMatch = cleaned.match(/\b(10th|9th|8th|7th|6th|5th|4th|3rd|2nd|1st)\b/i);
+    const classReversed = cleaned.match(
+      /\b(12|11|10|9|8|7|6|5|4|3|2|1|xii|xi|ix|viii|vii|vi|iv|v|iii|ii|i|x)(?:th|st|nd|rd)?\s*[-:]?\s*(?:class|cls|std|grade|kaksha|कक्षा)\b/i
+    );
+    if (classReversed) {
+      tok = classReversed[1].toLowerCase();
+    }
+  }
+
+  // Natural Hinglish fee queries without the word "class": "9 ka fee", "10 ka paisa", "fee of 9", "admission 10"
+  if (!tok) {
+    const feeContextNum =
+      cleaned.match(/\b(12|11|10|9|8|7|6|5|4|3|2|1)\s*(?:ka|ki|ke|me|mein)\s*(?:fee|fees|feee|fess|phis|paisa|paise|admission|admition|tuition|tution|charge|rate|total)\b/i) ||
+      cleaned.match(/\b(?:fee|fees|feee|fess|phis|paisa|paise|admission|admition|tuition|tution)\s*(?:for|of|in|me|mein)?\s*(12|11|10|9|8|7|6|5|4|3|2|1)\b/i);
+    if (feeContextNum) {
+      tok = feeContextNum[1].toLowerCase();
+    }
+  }
+
+  if (!tok) {
+    const ordMatch = cleaned.match(/\b(12th|11th|10th|9th|8th|7th|6th|5th|4th|3rd|2nd|1st)\b/i);
     if (ordMatch) {
       tok = ordMatch[1].replace(/(th|st|nd|rd)$/i, "");
     }
   }
 
   if (!tok && allowBareNumber) {
-    const bareMatch = cleaned.match(/^(?:class\s*)?(10|9|8|7|6|5|4|3|2|1|ix|viii|vii|vi|iv|v|iii|ii|i|x)$/i);
+    const bareMatch = cleaned.match(/^(?:class\s*)?(12|11|10|9|8|7|6|5|4|3|2|1|xii|xi|ix|viii|vii|vi|iv|v|iii|ii|i|x)$/i);
     if (bareMatch) {
       tok = bareMatch[1].toLowerCase();
     }
@@ -5687,25 +5857,12 @@ function matchFeeChartRow(queryText, allowBareNumber = false) {
 
   const romanToNum = {
     i: "1", ii: "2", iii: "3", iv: "4", v: "5",
-    vi: "6", vii: "7", viii: "8", ix: "9", x: "10",
+    vi: "6", vii: "7", viii: "8", ix: "9", x: "10", xi: "11", xii: "12",
   };
-  const normTok = romanToNum[tok] || tok;
-  const numToRoman = {
-    "1": "class i", "2": "class ii", "3": "class iii", "4": "class iv", "5": "class v",
-    "6": "class vi", "7": "class vii", "8": "class viii", "9": "class ix", "10": "class x",
-  };
+  const normTok = (romanToNum[tok] || tok).toUpperCase();
 
   return (
-    rows.find((r) => {
-      const cn = String(r.className || "").toLowerCase().replace(/\./g, "").trim();
-      if (cn === normTok) return true;
-      if (numToRoman[normTok] && cn === numToRoman[normTok]) return true;
-      if (cn === `class ${normTok}`) return true;
-      if (cn.endsWith(` ${normTok}`)) return true;
-      if (normTok === "lkg" && cn === "lkg") return true;
-      if (normTok === "ukg" && cn === "ukg") return true;
-      return false;
-    }) || null
+    rows.find((r) => canonicalFeeChartKey(r.className) === normTok) || null
   );
 }
 
@@ -6339,12 +6496,22 @@ function buildNoticesBlock() {
 }
 
 function buildFeeChartLines() {
-  const rows = Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
+  const rows = getActiveFeeChartRows();
   return rows
-    .map(
-      (r) =>
-        `• *${r.className}*: Monthly Tuition *₹${r.tuitionFee || 0}* | Reg/Adm ₹${(r.registrationFee || 0) + (r.admissionFee || 0)} | Exam ₹${r.examFee || 0} | Kit/Dev/Annual ₹${(r.diaryKitTotal || 0) + (r.developmentCharge || 0) + (r.annualCharges || 0) + (r.extraCharges || 0)} | Total ₹${r.totalWithTuition || 0}`
-    )
+    .map((r) => {
+      const tuition = Number(r.tuitionFee || 0);
+      const regAdm = Number(r.registrationFee || 0) + Number(r.admissionFee || 0);
+      const exam = Number(r.examFee || 0);
+      const kitDevAnnual =
+        Number(r.diaryKitTotal || 0) +
+        Number(r.developmentCharge || 0) +
+        Number(r.annualCharges || 0) +
+        Number(r.extraCharges || 0);
+      const includeMonthly = r.includeMonthlyInAdmission !== false;
+      const computedTotal = (includeMonthly ? tuition : 0) + regAdm + exam + kitDevAnnual;
+      const displayTotal = Number(r.totalWithTuition || computedTotal) || computedTotal;
+      return `• *${r.className}*: Monthly Tuition *₹${tuition}* | Reg/Adm ₹${regAdm} | Exam ₹${exam} | Kit/Dev/Annual ₹${kitDevAnnual} | Total ₹${displayTotal}${includeMonthly ? "" : " (Excl. Tuition)"}`;
+    })
     .join("\n");
 }
 
@@ -7094,7 +7261,7 @@ async function refreshSchoolConfigFromSupabase() {
         syncedStaffSummary = dir.staffSummary;
       }
       if (Array.isArray(dir.feeChart)) {
-        syncedFeeChart = dir.feeChart;
+        syncedFeeChart = sanitizeAndMergeFeeChart(dir.feeChart);
       }
       if (Array.isArray(dir.busRoutes)) {
         syncedBusRoutes = dir.busRoutes;
@@ -7401,7 +7568,7 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     }
   }
 
-  const feeChartRows = Array.isArray(syncedFeeChart) && syncedFeeChart.length > 0 ? syncedFeeChart : DEFAULT_FEE_CHART;
+  const feeChartRows = getActiveFeeChartRows();
   const feeChartContext = feeChartRows
     .map(
       (r) =>
@@ -8375,10 +8542,21 @@ async function parseAndExecuteActionTag({
     } else if (dt === "ADDRESS") {
       appBlock = formatAddressContactReply();
     } else if (dt === "FEE_CHART") {
-      const row = qText ? matchFeeChartRow(qText, true) : null;
-      appBlock = row
-        ? formatSingleClassAdmissionEstimate(row, info)
-        : `🎓 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n${buildFeeChartLines()}\n\n_Office: *${info.contact}* | Menu: *0*_`;
+      const qTextFull = [parsed.className, parsed.query, incomingText].filter(Boolean).join(" ");
+      const row = qTextFull ? matchFeeChartRow(qTextFull, true) : null;
+      const askedAllClasses = /(all\s*class|sabhi\s*class|poora\s*(?:fee\s*)?chart|full\s*chart|complete\s*(?:fee\s*)?chart|sab\s*class)/i.test(
+        `${qTextFull}`
+      );
+      if (row) {
+        const replyAlreadyHasClassTotals =
+          /\b(?:total\s*amount|kul\s*total|monthly\s*tuition\s*fee)\b/i.test(cleanReply) &&
+          /(?:₹|rs\.?)\s*\d+/i.test(cleanReply);
+        if (!replyAlreadyHasClassTotals) {
+          appBlock = formatSingleClassAdmissionEstimate(row, info);
+        }
+      } else if (askedAllClasses || !cleanReply) {
+        appBlock = `🎓 *${info.schoolName} — Sabhi Classes ka Fee Chart:*\n\n${buildFeeChartLines()}\n\n_Office: *${info.contact}* | Menu: *0*_`;
+      }
     } else if ((dt === "STUDENT_CARD" || dt === "STUDENT_FEE") && isRegisteredParent && parentMatch) {
       appBlock =
         dt === "STUDENT_FEE"
@@ -10880,11 +11058,11 @@ async function startWhatsAppSlot(slotId) {
           ) {
             const vTxtLower = effectiveIncomingText.toLowerCase().trim();
             const isUnrelatedTopic =
-              /\b(?:solve|question|sawal|answer|homework|math|science|teacher|madam|timetable|exam|result|marks|holiday|chhutti|chutti|notice|pdf|slip|receipt|rasid|admit|marksheet|address|pata|app\s*link|apk)\b/i.test(
+              /\b(?:solve|question|sawal|answer|homework|math|science|teacher|madam|timetable|exam|result|marks|holiday|chhutti|chutti|notice|pdf|slip|receipt|rasid|admit|marksheet|address|pata|app\s*link|apk|fee|fees|feee|fess|phis|paisa|paise|admission|admition|tuition|tution|class|kaksha|nursery|lkg|ukg)\b/i.test(
                 vTxtLower
               ) ||
               (vTxtLower.includes("?") && !/\b(?:van|bus|rate|gaon|village|suvidha)\b/i.test(vTxtLower)) ||
-              Boolean(matchFeeChartRow(effectiveIncomingText, true) && vTxtLower.split(/\s+/).length <= 3);
+              Boolean(matchFeeChartRow(effectiveIncomingText, true));
 
             const isYesNoOrVanText =
               /^(?:haan|han|ha|haa|yes|y|ji|ji\s*haan|ok|okay|h|no|nahi|nhi|nai|na|nope|ji\s*nahi|van\s*nahi|bus\s*nahi|nahi\s*chahiye|chahiye|chaiye|chahie|van\s*chahiye|bus\s*chahiye)$/i.test(
@@ -11273,7 +11451,7 @@ async function startWhatsAppSlot(slotId) {
             } else if (
               !hasStudentOrVerifyContext &&
               matchedClassFeeRow &&
-              (/\b(fee|fees|feee|fe|fess|phis|paisa|paise|kharch|charge|tuition|tution|monthly|admission|admition)\b/i.test(qLower) || qLower.split(/\s+/).length <= 3) &&
+              (/\b(fee|fees|feee|fe|fess|phis|paisa|paise|kharch|charge|tuition|tution|monthly|admission|admition|class|kaksha|kitna|batao|bataiye|detail|details)\b/i.test(qLower) || qLower.split(/\s+/).length <= 6) &&
               !/(discount|discou|concession|sibling|chhoot|bus|van|route|hostel|scholarship|timing|syllabus|book|seat|upi|gpay)/i.test(
                 qLower
               )
