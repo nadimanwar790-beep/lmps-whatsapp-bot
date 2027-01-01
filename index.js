@@ -484,7 +484,7 @@ let liveConfig = {
   enabled: true,
   replyMode: "SMART_PERSONAL_SAFE", // SMART_PERSONAL_SAFE | ALL_INCOMING
   autoMenuOnHi: true,
-  pollMenuEnabled: true,
+  pollMenuEnabled: false,
   voiceNoteEnabled: true,
   leadCaptureEnabled: true,
   enableStaffAssistant: true,
@@ -772,10 +772,11 @@ function isExplicitMenuCommand(text) {
     .replace(/[^\p{L}\p{N}\s]/gu, "")
     .trim();
   if (!cleaned) return false;
-  return /^(menu|manu|meenu|start|help|madad|0)(\s+(sir|ji|bot))?$/i.test(cleaned);
+  return /^(menu|manu|meenu|main\s*menu|bot\s*menu|poll|polls|option|options|start|help|madad|0)(\s+(sir|ji|bot))?$/i.test(cleaned);
 }
 
 function isGreetingOrMenuCommand(text) {
+  if (isExplicitMenuCommand(text)) return true;
   const cleaned = String(text || "")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, "")
@@ -5899,6 +5900,32 @@ function matchFeeChartRow(queryText, allowBareNumber = false) {
 
 function buildAskFeeClassPrompt(info) {
   const links = buildWebsiteLinks(info);
+  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
+  if (mode === "BILINGUAL_PAIRED") {
+    return (
+      `🎓 *New Admission & Class-wise Fee Breakdown — ${info.schoolName}*\n\n` +
+      `📌 *Admission Fee Rule:* At the time of admission, along with 1-Time Registration/Annual charges, **1 Month Advance Tuition Fee** is also included _(and 1st Month Advance Van Fee if transport is opted)_.\n\n` +
+      `Please tell me **which Class** admission / fee details you need? *(I will instantly calculate and send the complete breakdown for that class)* 👇\n` +
+      `• *Pre-Primary:* Nursery, LKG, UKG\n` +
+      `• *Primary:* Class 1, Class 2, Class 3, Class 4, Class 5\n` +
+      `• *Middle & High:* Class 6, Class 7, Class 8, Class 9, Class 10\n` +
+      `✍️ Simply reply with the Class name or number _(e.g., *Nursery*, *LKG*, or *5*)_\n` +
+      `• 📝 *Online Admission Form:* ${links.admission}\n` +
+      `• 💰 *Fee Chart & Calculator:* ${links.fees}\n` +
+      `• 🌐 *Full Website:* ${links.home}\n` +
+      `_(Send *0* for Main Menu)_\n\n` +
+      `───────────────\n` +
+      `🇮🇳 *हिंदी (Hindi):*\n` +
+      `🎓 *नया प्रवेश और कक्षा के अनुसार शुल्क विवरण — ${info.schoolName}*\n\n` +
+      `📌 *प्रवेश शुल्क नियम:* प्रवेश के समय एक-बारीय पंजीकरण/वार्षिक शुल्क के साथ **1 माह का अग्रिम मासिक शिक्षण शुल्क** भी शामिल रहेगा _(और यदि वाहन सुविधा ली जाती है तो 1 माह का अग्रिम वाहन शुल्क भी लगेगा)_।\n\n` +
+      `कृपया बताएं कि आपको **किस कक्षा** के प्रवेश और शुल्क की जानकारी चाहिए? *(मैं उसी कक्षा का पूरा साफ़ हिसाब तुरंत भेज दूँगा)* 👇\n` +
+      `• *प्री-प्राइमरी:* नर्सरी, एलकेजी, यूकेजी\n` +
+      `• *प्राइमरी:* कक्षा 1 से कक्षा 5\n` +
+      `• *मिडिल व हाई:* कक्षा 6 से कक्षा 10\n` +
+      `✍️ बस कक्षा का नाम या नंबर लिखकर भेजें _(जैसे *Nursery*, *LKG*, या *5*)_\n` +
+      `_(मुख्य विकल्प देखने के लिए *0* भेजें)_`
+    );
+  }
   return (
     `🎓 *Naya Admission & Class-wise Fee Hisab — ${info.schoolName}*\n\n` +
     `📌 *Admission Fee Niyam:* Admission ke samay 1-Time Registration/Annual charges ke saath **1 Month ki Advance Monthly Tuition Fee** bhi lagegi _(aur Van lene par 1st Month Advance Van Fee)_.\n\n` +
@@ -5947,6 +5974,55 @@ function formatSingleClassAdmissionEstimate(row, info) {
       : "";
 
   const links = buildWebsiteLinks(info);
+  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
+  if (mode === "BILINGUAL_PAIRED") {
+    return (
+      `🎓 *${row.className} — Admission & Fee Breakdown (${info.schoolName})*\n\n` +
+      `1️⃣ *One-Time Admission Charges (Paid Once Only):*\n` +
+      `• Admission / Registration Fee: *₹${reg}*` +
+      (explicitAdm > 0 ? `\n• Admission / Joining Fee: *₹${explicitAdm}*` : "") +
+      `\n\n` +
+      `2️⃣ *Annual Charges (Once a Year):*\n` +
+      `• Diary, ID Card & Tie-Belt Kit: *₹${kit}*\n` +
+      `• School Development Charge: *₹${dev}*\n` +
+      `• Annual Exam Fee: *₹${exam}*\n` +
+      (annualExtra > 0 ? `• Annual Charges: *₹${annualExtra}*\n` : "") +
+      extraCustomLines +
+      `\n` +
+      `3️⃣ *1 Month Advance Tuition Fee (Included at Admission):*\n` +
+      `• 1 Month Advance Tuition Fee: *₹${tuition}*` +
+      (feeStartLabel ? `\n_(Regular monthly billing starts from *${feeStartLabel}*; 1st month advance is already included)_` : "") +
+      `\n\n` +
+      `💰 *Total First-Time Admission Payable: ₹${totalFirstTime}*\n` +
+      `_(One-Time ₹${oneTimeSum} + Annual ₹${annualSum} + 1 Month Advance ₹${tuition})_\n\n` +
+      `✅ *Note:* After admission, you only pay Monthly Tuition Fee (*₹${tuition}/month*). Up to 5% discount applies if paid by the 10th _(Sibling discount applies till the 5th)_.\n` +
+      `🚐 *Do you need School Van / Bus transport?*\n` +
+      `👉 Reply *Yes* or *No* _(or write your Village / Stop name to see exact monthly Van fare)_.\n` +
+      `• Office Contact: *${info.contact}*\n` +
+      `• 📝 *Online Admission Form:* ${links.admission}\n` +
+      `• 💰 *Fee Calculator:* ${links.fees}\n` +
+      `_(Send *0* for Main Menu)_\n\n` +
+      `───────────────\n` +
+      `🇮🇳 *हिंदी (Hindi):*\n` +
+      `🎓 *${row.className} — प्रवेश और शुल्क का पूरा विवरण (${info.schoolName})*\n\n` +
+      `1️⃣ *केवल प्रवेश के समय (एक बार — हर साल नहीं लगेगा):*\n` +
+      `• पंजीकरण / प्रवेश शुल्क: *₹${reg}*` +
+      (explicitAdm > 0 ? `\n• अतिरिक्त प्रवेश शुल्क: *₹${explicitAdm}*` : "") +
+      `\n\n` +
+      `2️⃣ *सालाना शुल्क (साल में केवल एक बार):*\n` +
+      `• डायरी, परिचय पत्र एवं टाई-बेल्ट किट: *₹${kit}*\n` +
+      `• विद्यालय विकास शुल्क: *₹${dev}*\n` +
+      `• वार्षिक परीक्षा शुल्क: *₹${exam}*\n` +
+      (annualExtra > 0 ? `• वार्षिक शुल्क: *₹${annualExtra}*\n` : "") +
+      `\n` +
+      `3️⃣ *प्रवेश के समय 1 माह का अग्रिम शिक्षण शुल्क:*\n` +
+      `• 1 माह का अग्रिम शिक्षण शुल्क: *₹${tuition}*\n\n` +
+      `💰 *पहली बार प्रवेश पर कुल देय राशि: ₹${totalFirstTime}*\n` +
+      `_(प्रवेश के बाद हर महीने केवल ₹${tuition} मासिक शुल्क देना होगा। 10 तारीख तक जमा करने पर 5% छूट मिलती है; भाई-बहन छूट 5 तारीख तक लागू रहती है।)_\n` +
+      `🚐 *क्या आपको विद्यालय बस / वैन सुविधा चाहिए?*\n` +
+      `👉 कृपया *हाँ* या *नहीं* लिखकर भेजें _(या अपने गाँव का नाम लिखें — मैं वैन का मासिक किराया जोड़कर बता दूँगा)_।`
+    );
+  }
   return (
     `🎓 *${row.className} — Admission & Fee Breakdown (${info.schoolName})*\n\n` +
     `1️⃣ *Sirf Admission ke Samay (1-Time — Har Saal Nahi Lagega):*\n` +
@@ -6401,11 +6477,34 @@ function scheduleChatStatePersist() {
 
 function buildFirstTimeWelcomeCaption(isRegisteredParent, parentMatch, slotId = 1) {
   const ownerName = getSlotOwnerName(slotId);
+  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
+  if (mode === "HINDI_ONLY") {
+    return (
+      `📢 *महत्वपूर्ण सूचना – 1 जनवरी 2027*\n\n` +
+      `*1 जनवरी 2027* से इस व्हाट्सएप नंबर पर *NSTA AI* आधिकारिक रूप से उपलब्ध है!\n` +
+      `जब भी *${ownerName}* उपलब्ध न हों, मैं तुरंत आपकी सहायता करूँगा। आप स्कूल से जुड़ी सभी जानकारी और सेवाएँ यहीं से प्राप्त कर सकते हैं।\n\n` +
+      `📄 _पूरी जानकारी के लिए ऊपर संलग्न स्वागत पत्र (PDF) खोलें।_`
+    );
+  }
+  if (mode === "ENGLISH_ONLY") {
+    return (
+      `📢 *IMPORTANT ANNOUNCEMENT – 1 JANUARY 2027*\n\n` +
+      `From *1 January 2027*, *NSTA AI* is officially available on this WhatsApp account!\n` +
+      `Whenever *${ownerName}* is unavailable, I will assist you instantly. You can get all school-related information and services directly through this WhatsApp chat.\n\n` +
+      `📄 _Please open the attached Welcome Letter PDF for full details._`
+    );
+  }
   return (
     `📢 *IMPORTANT ANNOUNCEMENT – 1 JANUARY 2027*\n\n` +
     `From *1 January 2027*, *NSTA AI* is officially available on this WhatsApp account!\n` +
-    `Whenever *${ownerName}* is unavailable, I will assist you instantly. You can get all school-related information and services directly through this WhatsApp chat.\n\n` +
-    `📄 _Please open the attached Welcome Letter PDF (English & Hindi) for full details._`
+    `Whenever *${ownerName}* is unavailable, I will assist you instantly. You can get all school-related information and services directly through this WhatsApp chat.\n` +
+    `📄 _Please open the attached Welcome Letter PDF for full details._\n\n` +
+    `───────────────\n` +
+    `🇮🇳 *हिंदी (Hindi):*\n` +
+    `📢 *महत्वपूर्ण सूचना – 1 जनवरी 2027*\n\n` +
+    `*1 जनवरी 2027* से इस व्हाट्सएप खाते पर *NSTA AI* आधिकारिक रूप से उपलब्ध है!\n` +
+    `जब भी *${ownerName}* उपलब्ध न हों, मैं तुरंत आपकी सहायता करूँगा। आप विद्यालय से जुड़ी सभी जानकारी और सेवाएँ इसी चैट से प्राप्त कर सकते हैं।\n` +
+    `📄 _पूरी जानकारी के लिए ऊपर दिया गया स्वागत पत्र (PDF) खोलें।_`
   );
 }
 
@@ -6468,20 +6567,23 @@ function buildMainMenuText(isRegisteredParent, parentMatch) {
       return (
         `${greet} *${parentMatch.parentName || "Guardian"}* Ji! 🙏\n` +
         `Welcome to *${info.schoolName}*.\n` +
-        `*${info.schoolName}* में आपका स्वागत है।\n` +
-        (kidsLine ? `👶 Student: *${kidsLine}*\nछात्र: *${kidsLine}*\n\n` : "\n") +
-        `Please select 1 option below, or send your question / voice note:\n` +
-        `कृपया नीचे दिए गए 5 विकल्पों में से एक चुनें, या अपना सवाल / आवाज़ संदेश भेजें:\n\n` +
+        (kidsLine ? `👶 Student: *${kidsLine}*\n\n` : "\n") +
+        `Please select 1 option below, or send your question / voice note:\n\n` +
         `1️⃣ *Attendance, Homework & Exam Marks*\n` +
-        `उपस्थिति, गृहकार्य और परीक्षा अंक\n\n` +
         `2️⃣ *Fee Details, Pending Dues, UPI & Receipts*\n` +
-        `शुल्क विवरण, बकाया राशि, ऑनलाइन भुगतान और रसीद\n\n` +
         `3️⃣ *School Notice Board & Holiday Updates*\n` +
-        `विद्यालय सूचना पट्ट और अवकाश जानकारी\n\n` +
         `4️⃣ *Exam Result, Timetable & Bus Info*\n` +
-        `परीक्षा परिणाम, समय-सारणी और बस जानकारी\n\n` +
-        `5️⃣ *Connect Directly with Administration / Sir* (AI pauses for 24h)\n` +
-        `प्रशासन / सर से सीधी बात करें (ए.आई. उत्तर 24 घंटे रुकेगा)`
+        `5️⃣ *Connect Directly with Administration / Sir* (AI pauses for 24h)\n\n` +
+        `───────────────\n` +
+        `🇮🇳 *हिंदी (Hindi):*\n` +
+        `*${info.schoolName}* में आपका स्वागत है। 🙏\n` +
+        (kidsLine ? `👶 छात्र: *${kidsLine}*\n\n` : "\n") +
+        `कृपया नीचे दिए गए 5 विकल्पों में से एक चुनें, या अपना सवाल / आवाज़ संदेश भेजें:\n\n` +
+        `1️⃣ *उपस्थिति, गृहकार्य और परीक्षा अंक*\n` +
+        `2️⃣ *शुल्क विवरण, बकाया राशि, ऑनलाइन भुगतान और रसीद*\n` +
+        `3️⃣ *विद्यालय सूचना पट्ट और अवकाश जानकारी*\n` +
+        `4️⃣ *परीक्षा परिणाम, समय-सारणी और बस जानकारी*\n` +
+        `5️⃣ *प्रशासन / सर से सीधी बात करें* (ए.आई. उत्तर 24 घंटे रुकेगा)`
       );
     }
     if (isInline) {
@@ -6513,20 +6615,22 @@ function buildMainMenuText(isRegisteredParent, parentMatch) {
   if (isPaired) {
     return (
       `${greet}! 🙏\n` +
-      `Welcome to *${info.schoolName}* (${info.address}).\n` +
-      `*${info.schoolName}* (${info.address}) में आपका स्वागत है।\n\n` +
-      `Please select 1 option below, or type your question:\n` +
-      `कृपया नीचे दिए गए 4 विकल्पों में से एक चुनें, या अपना सवाल लिखें:\n\n` +
+      `Welcome to *${info.schoolName}* (${info.address}).\n\n` +
+      `Please select 1 option below, or type your question:\n\n` +
       `1️⃣ *New Admission & Class-wise Fee Chart*\n` +
-      `नया प्रवेश और कक्षा के अनुसार शुल्क विवरण\n\n` +
       `2️⃣ *School Timing, Bus Routes & Notice Board*\n` +
-      `विद्यालय समय, बस मार्ग और सूचना पट्ट\n\n` +
       `3️⃣ *School Address, Map Location & Office Contact*\n` +
-      `विद्यालय पता, मानचित्र स्थान और कार्यालय संपर्क\n\n` +
-      `4️⃣ *Connect Directly with Administration / Sir* (AI pauses for 24h)\n` +
-      `प्रशासन / सर से सीधी बात करें (ए.आई. उत्तर 24 घंटे रुकेगा)\n\n` +
-      `_If you are an existing parent, please send your child's Name + Class along with your Registered Mobile Number or Father's Name._\n` +
-      `_यदि आप पहले से अभिभावक हैं, तो कृपया बच्चे के नाम और कक्षा के साथ पंजीकृत मोबाइल नंबर या पिता का नाम भेजें।_`
+      `4️⃣ *Connect Directly with Administration / Sir* (AI pauses for 24h)\n\n` +
+      `_If you are an existing parent, please send your child's Name + Class along with your Registered Mobile Number or Father's Name._\n\n` +
+      `───────────────\n` +
+      `🇮🇳 *हिंदी (Hindi):*\n` +
+      `*${info.schoolName}* (${info.address}) में आपका स्वागत है। 🙏\n\n` +
+      `कृपया नीचे दिए गए 4 विकल्पों में से एक चुनें, या अपना सवाल लिखें:\n\n` +
+      `1️⃣ *नया प्रवेश और कक्षा के अनुसार शुल्क विवरण*\n` +
+      `2️⃣ *विद्यालय समय, बस मार्ग और सूचना पट्ट*\n` +
+      `3️⃣ *विद्यालय पता, मानचित्र स्थान और कार्यालय संपर्क*\n` +
+      `4️⃣ *प्रशासन / सर से सीधी बात करें* (ए.आई. उत्तर 24 घंटे रुकेगा)\n\n` +
+      `_यदि आप पहले से अभिभावक हैं, तो कृपया बच्चे के नाम और कक्षा के साथ अपना पंजीकृत मोबाइल नंबर या पिता का नाम भेजें।_`
     );
   }
 
@@ -7061,6 +7165,15 @@ function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatc
       humanPausedUntil.set(chatKey, Math.max(humanPausedUntil.get(chatKey) || 0, Date.now() + pause24hMs));
       scheduleChatStatePersist();
       const statusNote = getActiveSirStatusNote();
+      if (String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase() === "BILINGUAL_PAIRED") {
+        return (
+          `Sure *${parentMatch.parentName || "Ji"}*! 👍 ${statusNote ? `${statusNote}\n` : ""}` +
+          `*NSTA AI* has been paused in this chat for the next *24 hours* — you can leave your message here and Sir will reply personally shortly. *(Send "Start AI" or #on anytime to resume)*\n\n` +
+          `───────────────\n` +
+          `🇮🇳 *हिंदी (Hindi):*\n` +
+          `ठीक है *${parentMatch.parentName || "जी"}*! 👍 *NSTA AI* इस चैट में अगले *24 घंटे* के लिए रोक दिया गया है — आप अपना संदेश यहीं लिख दें, सर थोड़ी देर में स्वयं आपसे बात करेंगे। *(फिर से चालू करने के लिए *"Start AI"* या *#on* लिखें)*`
+        );
+      }
       if (statusNote) {
         return `Theek hai *${parentMatch.parentName || "ji"}*! 👍 ${statusNote}\n\n*NSTA AI* is chat me agle *24 ghante* ke liye pause ho gaya hai — aap apna message yahin likh sakte hain. *(Turant wapas chalu karne ke liye "Start AI" ya #on likhein)*`;
       }
@@ -7076,14 +7189,36 @@ function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatc
     return buildAskFeeClassPrompt(info);
   }
 
+  const modeOpt = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
+
   if (choice === 2) {
     const noticeBlock = buildNoticesBlock();
     const links = buildWebsiteLinks(info);
+    const routesBlock = buildBusRoutesLines();
+    if (modeOpt === "BILINGUAL_PAIRED") {
+      return (
+        `🏫 *Classes, Bus Routes & Notices — ${info.schoolName}*\n` +
+        `• *Classes:* Nursery, LKG, UKG & Class 1 to 10 (CBSE Pattern)\n` +
+        `• *School Timing:* Morning Session (Office: ${info.contact})\n\n` +
+        `🚌 *School Bus / Van Routes:*\n${routesBlock}\n\n` +
+        `${noticeBlock}\n\n` +
+        `• 🏫 *Campus & Facilities:* ${links.campus}\n` +
+        `• 🌐 *Full Website:* ${links.home}\n` +
+        `_(Ask about your village or any class, or send *0* for Main Menu)_\n\n` +
+        `───────────────\n` +
+        `🇮🇳 *हिंदी (Hindi):*\n` +
+        `🏫 *कक्षाएँ, बस मार्ग एवं सूचनाएँ — ${info.schoolName}*\n` +
+        `• *कक्षाएँ:* नर्सरी, एलकेजी, यूकेजी और कक्षा 1 से 10 तक (सीबीएसई पैटर्न)\n` +
+        `• *विद्यालय समय:* प्रातःकालीन सत्र (कार्यालय संपर्क: ${info.contact})\n\n` +
+        `🚌 *विद्यालय बस / वैन मार्ग:*\n${routesBlock}\n\n` +
+        `_(अपने गाँव या किसी कक्षा के बारे में पूछने के लिए लिखें, या मुख्य विकल्प देखने के लिए *0* भेजें)_`
+      );
+    }
     return (
       `🏫 *Classes, Bus Routes & Notices — ${info.schoolName}*\n` +
       `• *Classes:* Nursery, LKG, UKG aur Class 1 se 10 tak (CBSE Pattern)\n` +
       `• *School Timing:* Morning Session (Office: ${info.contact})\n\n` +
-      `🚌 *School Bus / Van Routes:*\n${buildBusRoutesLines()}\n\n` +
+      `🚌 *School Bus / Van Routes:*\n${routesBlock}\n\n` +
       `${noticeBlock}\n\n` +
       `• 🏫 *Campus & Facilities:* ${links.campus}\n` +
       `• 🌐 *Full Website:* ${links.home}\n` +
@@ -7093,6 +7228,26 @@ function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatc
 
   if (choice === 3) {
     const links = buildWebsiteLinks(info);
+    if (modeOpt === "BILINGUAL_PAIRED") {
+      return (
+        `📍 *${info.schoolName} — Contact & Address*\n` +
+        `• *Address:* ${info.address}\n` +
+        (info.locationUrl ? `• *Google Map Location:* ${info.locationUrl}\n` : "") +
+        `• *Admin:* Nadim Sir | *Principal:* Shahid Khan Sir | *Director:* Md. Ehsan Sir\n` +
+        `• *Office Mobile:* ${info.contact}\n` +
+        `• 📞 *Contact Page:* ${links.contact}\n` +
+        `• 🌐 *Full Website:* ${links.home}\n` +
+        `_(Send *0* for Main Menu)_\n\n` +
+        `───────────────\n` +
+        `🇮🇳 *हिंदी (Hindi):*\n` +
+        `📍 *${info.schoolName} — पता और संपर्क विवरण*\n` +
+        `• *पता:* ${info.address}\n` +
+        (info.locationUrl ? `• *गूगल मैप स्थान:* ${info.locationUrl}\n` : "") +
+        `• *प्रशासक:* नदीम सर | *प्रधानाचार्य:* शाहिद खान सर | *निदेशक:* मो. एहसान सर\n` +
+        `• *कार्यालय मोबाइल:* ${info.contact}\n` +
+        `_(मुख्य विकल्प देखने के लिए *0* भेजें)_`
+      );
+    }
     return (
       `📍 *${info.schoolName} — Contact & Address*\n` +
       `• Pata: *${info.address}*\n` +
@@ -7112,6 +7267,15 @@ function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatc
     awaitingFeeClassMap.delete(chatKey);
     scheduleChatStatePersist();
     const statusNote = getActiveSirStatusNote();
+    if (modeOpt === "BILINGUAL_PAIRED") {
+      return (
+        `Sure! 👍 ${statusNote ? `${statusNote}\n` : ""}` +
+        `*NSTA AI* has been paused in this chat for the next *24 hours* — please leave your message here, and Sir will speak with you personally soon. *(Send "Start AI" or #on anytime to resume)*\n\n` +
+        `───────────────\n` +
+        `🇮🇳 *हिंदी (Hindi):*\n` +
+        `जी ज़रूर! 👍 *NSTA AI* इस चैट में अगले *24 घंटे* के लिए रोक दिया गया है — आप अपना संदेश यहीं लिख दें, सर खाली होते ही स्वयं आपसे बात करेंगे। *(फिर से चालू करने के लिए *"Start AI"* या *#on* लिखें)*`
+      );
+    }
     if (statusNote) {
       return `Ji zaroor! 👍 ${statusNote}\n\n*NSTA AI* ko sirf is chat me agle *24 ghante* ke liye pause kar diya gaya hai — aap apna message chhod dein, free hote hi Sir baat karenge. *(Wapas chalu karne ke liye *"Start AI"* ya *#on* likhein)*`;
     }
@@ -8051,7 +8215,7 @@ async function sendInteractivePollMenu({
   const st = slotStates[slotId];
   const fallbackTextMenu = () => buildMainMenuText(isRegisteredParent, parentMatch);
 
-  if (liveConfig.pollMenuEnabled === false && kind === "MAIN_MENU") {
+  if (liveConfig.pollMenuEnabled !== true && kind === "MAIN_MENU") {
     const txt = (bannerPrefix || "") + fallbackTextMenu();
     await sendSocketTextMessage({
       sock,
@@ -8145,6 +8309,10 @@ async function sendInteractivePollMenu({
 
   if (!sentMsg?.key?.id) {
     console.warn(`[Slot ${slotId}] Poll menu fallback to text:`, sendErr?.message || "unknown");
+    recordDebugEvent(slotId, "POLL_MENU_FALLBACK_TEXT", {
+      kind: spec.kind,
+      error: String(sendErr?.message || "unknown").slice(0, 120),
+    });
     if (kind === "MAIN_MENU") {
       await sendSocketTextMessage({
         sock,
@@ -9133,7 +9301,7 @@ async function refreshSchoolConfigFromSupabase() {
         enabled: d.enabled !== false,
         replyMode: d.replyMode === "ALL_INCOMING" ? "ALL_INCOMING" : "SMART_PERSONAL_SAFE",
         autoMenuOnHi: d.autoMenuOnHi !== false,
-        pollMenuEnabled: d.pollMenuEnabled !== false,
+        pollMenuEnabled: d.pollMenuEnabled === true,
         voiceNoteEnabled: d.voiceNoteEnabled !== false,
         leadCaptureEnabled: d.leadCaptureEnabled !== false,
         enableStaffAssistant: d.enableStaffAssistant !== false,
@@ -10651,21 +10819,26 @@ ${englishGreetingRule}
 - Agar [[ACTION_JSON:...]] tag lagana ho, to wo bilkul aakhir me bina kisi Hindi/English badlav ke as-it-is JSON me likho. Agar __IGNORE_PERSONAL__ bolna ho to sirf __IGNORE_PERSONAL__ likho.\n`;
   }
   if (mode === "BILINGUAL_PAIRED") {
-    return `\n[OUTPUT FORMAT RULE — OPTION 1 ENGLISH FIRST, PURE HINDI BELOW (NO MIXING)]:
-- Har jawab ko chhote, saaf points (1️⃣, 2️⃣, •) me likho — lamba paragraph mat likho.
+    return `\n[OUTPUT FORMAT RULE — OPTION 1 FULL ENGLISH FIRST, THEN "हिंदी (Hindi):" DIVIDER, THEN FULL PURE HINDI BELOW]:
+- Har jawab ko chhote, saaf bullet points (•) me likho — lamba paragraph mat likho.
 ${englishGreetingRule}
-- STRICT LINE-BY-LINE RULE (BAHUT ZAROORI): Har point me PEHLE poori line saaf English me likho, aur BILKUL USKE NICHE wali line me uska shuddh Devanagari Hindi anuvaad likho.
-- ZERO MIXING IN HINDI LINE: Hindi wali line me koi bhi English shabd, Roman letter, ya bracket me English word MAT milao (jaise "Fee", "Admission", "Present", "Bus", "Menu" ko Hindi line me English me mat likho — unki jagah "शुल्क", "प्रवेश", "उपस्थित", "बस", "विकल्प" jaise shuddh aasan Hindi shabd likho).
+- STRICT TWO-BLOCK RULE (BAHUT ZAROORI — ENGLISH AUR HINDI KO LINE-BY-LINE MIX MAT KARO):
+  1) SABSE PEHLE POORA JAWAB shuru se aakhir tak sirf saaf **English** me likho (is pehle hisse me ek bhi Hindi shabd mat likho).
+  2) Uske baad ek line chhodkar yeh divider aur heading likho:
+     ───────────────
+     🇮🇳 *हिंदी (Hindi):*
+  3) Uske bilkul niche WAHI POORA JAWAB shuru se aakhir tak sirf shuddh aur aasan **Devanagari Hindi** me likho (is Hindi hisse me koi English ya Roman shabd mat milao — "Fee", "Admission", "Present", "Bus", "Menu" ki jagah "शुल्क", "प्रवेश", "उपस्थित", "बस", "विकल्प" likho; sirf ₹ amount, numbers, samay aur URL as-it-is rakh sakte ho).
 - Example format:
   ${greetWord}! 🙏
   • Rahul is present in school today.
-  राहुल आज विद्यालय में उपस्थित है।
-
   • Pending fee is ₹500 (5% discount if paid before the 10th).
-  बकाया शुल्क ₹500 है (10 तारीख से पहले जमा करने पर 5% की छूट मिलेगी)।
-
   • School will open at 7:30 AM.
-  विद्यालय सुबह 7:30 बजे खुलेगा।
+
+  ───────────────
+  🇮🇳 *हिंदी (Hindi):*
+  • राहुल आज विद्यालय में उपस्थित है।
+  • बकाया शुल्क ₹500 है (10 तारीख से पहले जमा करने पर 5% की छूट मिलेगी)।
+  • विद्यालय सुबह 7:30 बजे खुलेगा।
 - Agar [[ACTION_JSON:...]] tag lagana ho, to wo bilkul aakhir me bina kisi Hindi/English badlav ke as-it-is JSON me likho. Agar __IGNORE_PERSONAL__ bolna ho to sirf __IGNORE_PERSONAL__ likho.\n`;
   }
   if (mode === "HINDI_ONLY") {
@@ -11427,11 +11600,13 @@ async function sendMissedCallWarmReply({
       warmText =
         `${greet} *${pName}* Ji! 🙏 (*${info.schoolName}*)\n` +
         `• You called just now — Sir is currently taking a class or busy.${statusLine}\n` +
-        `आपने अभी कॉल किया था — सर अभी कक्षा ले रहे हैं या व्यस्त हैं।\n\n` +
         `• Please write your important message here, and I will share it with Sir.\n` +
-        `कृपया अपना ज़रूरी संदेश यहीं लिखें, मैं सर तक पहुँचा दूँगा।\n\n` +
-        `• Ask here for *${kidsLabel || "your child"}*'s fee receipt, attendance, or homework — I will help right away! 😊\n` +
-        `*${kidsLabel || "अपने बच्चे"}* की शुल्क रसीद, उपस्थिति या गृहकार्य के बारे में यहीं पूछें — मैं तुरंत सहायता करूँगा! 😊`;
+        `• Ask here for *${kidsLabel || "your child"}*'s fee receipt, attendance, or homework — I will help right away! 😊\n\n` +
+        `───────────────\n` +
+        `🇮🇳 *हिंदी (Hindi):*\n` +
+        `• आपने अभी कॉल किया था — सर अभी कक्षा ले रहे हैं या व्यस्त हैं।\n` +
+        `• कृपया अपना ज़रूरी संदेश यहीं लिखें, मैं सर तक पहुँचा दूँगा।\n` +
+        `• *${kidsLabel || "अपने बच्चे"}* की शुल्क रसीद, उपस्थिति या गृहकार्य के बारे में यहीं पूछें — मैं तुरंत सहायता करूँगा! 😊`;
     } else if (isInlineWarm) {
       warmText =
         `${greet} *${pName}* जी! 🙏 (*${info.schoolName}*)\n` +
@@ -11449,12 +11624,14 @@ async function sendMissedCallWarmReply({
       warmText =
         `${greet}! 🙏\n` +
         `Thank you for contacting *${info.schoolName}*.\n` +
-        `*${info.schoolName}* में संपर्क करने के लिए धन्यवाद।\n\n` +
         `• You called just now — Sir is currently taking a class or busy.${statusLine}\n` +
-        `आपने अभी कॉल किया था — सर अभी कक्षा ले रहे हैं या व्यस्त हैं।\n\n` +
         `• Please write your message here, or ask about admission, fees, and bus routes. 😊\n` +
-        `कृपया अपना संदेश यहीं लिखें, या प्रवेश, शुल्क और बस मार्ग की जानकारी पूछें। 😊\n\n` +
-        `_Send *0* to view all menu options._\n` +
+        `_Send *0* to view all menu options._\n\n` +
+        `───────────────\n` +
+        `🇮🇳 *हिंदी (Hindi):*\n` +
+        `*${info.schoolName}* में संपर्क करने के लिए धन्यवाद।\n` +
+        `• आपने अभी कॉल किया था — सर अभी कक्षा ले रहे हैं या व्यस्त हैं।\n` +
+        `• कृपया अपना संदेश यहीं लिखें, या प्रवेश, शुल्क और बस मार्ग की जानकारी पूछें। 😊\n` +
         `_सभी विकल्प देखने के लिए *0* भेजें।_`;
     } else if (isInlineWarm) {
       warmText =
@@ -11504,6 +11681,28 @@ async function sendMissedCallWarmReply({
       targetJid,
       source,
     });
+    if (liveConfig.pollMenuEnabled === true && liveConfig.autoMenuOnHi !== false) {
+      try {
+        await new Promise((r) => setTimeout(r, 600));
+        await sendInteractivePollMenu({
+          sock,
+          slotId,
+          chatJid: targetJid,
+          replyJid: targetJid,
+          chatKey,
+          senderPhone10: cleanPhone10,
+          senderName: parentMatch?.parentName || callerName || "Caller",
+          senderType: isRegisteredParent ? "PARENT" : "VISITOR",
+          kind: "MAIN_MENU",
+          isRegisteredParent,
+          parentMatch,
+          extra: { skipMainBanner: true },
+          incomingTextForFollowup: `[Missed Call via ${source}]`,
+        });
+      } catch (pollErr) {
+        console.warn(`[Slot ${slotId}] Missed call poll attach warning:`, pollErr?.message || pollErr);
+      }
+    }
     return { sent: true, phone10: cleanPhone10, targetJid, isRegisteredParent };
   } catch (err) {
     console.warn(`[Slot ${slotId}] Missed call auto-reply error (${targetIdentityKey}):`, err?.message || err);
@@ -12989,7 +13188,16 @@ async function startWhatsAppSlot(slotId) {
               ((liveConfig.welcomeLetterOnFirstAnyMsg !== false && !hasSentWelcomeV2) ||
                 !lastWelcomePdfAt ||
                 nowMs - lastWelcomePdfAt > 30 * 24 * 60 * 60 * 1000);
-            if (shouldSendIntro || isExplicitMenuCommand(effectiveIncomingText) || (liveConfig.autoMenuOnHi && canSendAutoMenuIn24h)) {
+            const hasReceivedPollMenuBefore = Array.from(sentPollMenuStore.values()).some(
+              (p) => p && p.chatKey === chatKey
+            );
+            const needsFirstPollAfterUpgrade =
+              liveConfig.pollMenuEnabled === true && !hasReceivedPollMenuBefore;
+            if (
+              shouldSendIntro ||
+              isExplicitMenuCommand(effectiveIncomingText) ||
+              (liveConfig.autoMenuOnHi && (canSendAutoMenuIn24h || needsFirstPollAfterUpgrade))
+            ) {
               chatMenuActiveAt.set(chatKey, nowMs);
               lastAutoMenuSentAt.set(chatKey, nowMs);
               if (shouldSendIntro) {
@@ -14007,7 +14215,7 @@ app.get("/", (_req, res) => {
   res.json({
     ok: true,
     service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Vision OCR + Safe 24h Follow-Up)`,
-    version: "3.4.0",
+    version: "3.5.0",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -14019,6 +14227,7 @@ app.get("/", (_req, res) => {
     replyMode: liveConfig.replyMode,
     autoMenuOnHi: liveConfig.autoMenuOnHi,
     pollMenuEnabled: liveConfig.pollMenuEnabled,
+    activePollCount: sentPollMenuStore.size,
     voiceNoteEnabled: liveConfig.voiceNoteEnabled,
     leadCaptureEnabled: liveConfig.leadCaptureEnabled,
     enableAiActions: liveConfig.enableAiActions,
@@ -14108,7 +14317,7 @@ app.get("/api/debug", (req, res) => {
   const geminiStatus = buildGeminiStatusPayload();
   res.json({
     ok: true,
-    version: "3.4.0",
+    version: "3.5.0",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -14171,6 +14380,54 @@ app.post("/api/missed-call", async (req, res) => {
   return res.json({ ok: Boolean(outcome?.sent), ...outcome });
 });
 
+app.post("/api/test-poll-menu", async (req, res) => {
+  if (!checkPin(req, res)) return;
+  const phone10 = normalizePhone10(req.body?.phone || req.query?.phone || "");
+  if (!phone10 || phone10.length !== 10) {
+    return res.status(400).json({ ok: false, error: "Valid 10-digit WhatsApp phone number required" });
+  }
+  const reqSlotId = Number(req.body?.slotId || 0);
+  const conn = getPreferredConnectedSock(reqSlotId || 1);
+  if (!conn?.sock) {
+    return res.status(503).json({ ok: false, error: "No connected WhatsApp slot available" });
+  }
+  let targetJid = `91${phone10}@s.whatsapp.net`;
+  if (typeof conn.sock?.onWhatsApp === "function") {
+    try {
+      const checkRes = await conn.sock.onWhatsApp(`91${phone10}`);
+      const firstHit = Array.isArray(checkRes) ? checkRes[0] : null;
+      if (firstHit?.exists === false) {
+        return res.status(400).json({ ok: false, error: "Number WhatsApp par registered nahi dikh raha" });
+      }
+      if (firstHit?.jid) targetJid = firstHit.jid;
+    } catch {}
+  }
+  const chatKey = `${conn.slotId}:pn:${phone10}`;
+  const { parentMatch, isRegisteredParent } = resolveParentContext(chatKey, phone10);
+  const outcome = await sendInteractivePollMenu({
+    sock: conn.sock,
+    slotId: conn.slotId,
+    chatJid: targetJid,
+    replyJid: targetJid,
+    chatKey,
+    senderPhone10: phone10,
+    senderName: parentMatch?.parentName || "Test User",
+    senderType: isRegisteredParent ? "PARENT" : "VISITOR",
+    kind: "MAIN_MENU",
+    isRegisteredParent,
+    parentMatch,
+    incomingTextForFollowup: "[Dashboard Test Poll]",
+  });
+  return res.json({
+    ok: outcome?.mode === "POLL",
+    mode: outcome?.mode || "UNKNOWN",
+    slotId: conn.slotId,
+    targetJid,
+    pollMenuEnabled: liveConfig.pollMenuEnabled === true,
+    version: "3.5.0",
+  });
+});
+
 function buildSlotPublicState(id) {
   const st = slotStates[id];
   return {
@@ -14199,9 +14456,11 @@ app.get("/api/qr-state", (req, res) => {
   }
   res.json({
     ok: true,
-    version: "3.0.1",
+    version: "3.5.0",
     maxSlots: MAX_SLOTS,
     replyMode: liveConfig.replyMode,
+    pollMenuEnabled: liveConfig.pollMenuEnabled === true,
+    activePollCount: sentPollMenuStore.size,
     sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
     parentsCount: Object.keys(parentDirectory).length,
     studentsIndexed: studentSearchIndex.length,
@@ -14540,7 +14799,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.0)</title>
+  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.0)</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
@@ -14576,8 +14835,10 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.2 — PDF Outbox + Family Mode + 24h Follow-Up)</h1>
-    <div class="meta" id="top-meta">Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
+    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.0 — Classic 1–5 Menu + English→Hindi + PDF Outbox)</h1>
+    <div class="meta" id="top-meta">Version: <b>v3.5.0</b> · Menu: <b>${
+      liveConfig.pollMenuEnabled === true ? "Poll ON" : "Classic 1–5 Text ✓"
+    }</b> · Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
   }</b> · Leads: <b>${cachedLeads.length}</b> · Logs: <b>${cachedChatLogs.length}</b> · Outbox Pending: <b>${
     (cachedOutboxDoc?.items || []).filter((i) => i.status === "PENDING").length
@@ -14682,10 +14943,14 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
           var meta = document.getElementById("top-meta");
           if (meta) {
             meta.innerHTML =
-              "Mode: <b>" + esc(data.replyMode) +
+              "Version: <b>v" + esc(data.version || "3.5.0") +
+              "</b> · Menu: <b>" + (data.pollMenuEnabled === true ? "Poll ON" : "Classic 1–5 Text ✓") +
+              "</b> · Mode: <b>" + esc(data.replyMode) +
               "</b> · Parents: <b>" + data.parentsCount +
               "</b> · Leads: <b>" + data.leadsCount +
-              "</b> · Logs: <b>" + data.logsCount + "</b>";
+              "</b> · Logs: <b>" + data.logsCount +
+              "</b> · Outbox Pending: <b>" + (data.outboxPending || 0) +
+              "</b> · Sent: <b>" + (data.outboxSent || 0) + "</b>";
           }
           slotsVisible.forEach(function(id) {
             if (data.slots && data.slots[id]) applySlotState(data.slots[id]);
@@ -14839,7 +15104,7 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v3.4.0] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
+  console.log(`[Bot v3.5.0] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
   await refreshSchoolConfigFromSupabase();
   void flushGeminiStatsToSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
