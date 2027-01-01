@@ -2439,14 +2439,14 @@ async function generateWelcomeLetterPdfBuffer({
   });
   drawMixedParagraph(
     doc,
-    `Simply type **"Sir se baat"** or **"Stop AI"** in this chat.\n\nAI replies will pause for **24 hours** so you can communicate directly with **${cleanOwner}**.\n\nTo activate AI again anytime, simply send **#on**.`,
+    `To pause AI anytime, send **"Stop AI"**, **"AI band"**, or **"Sir se baat"** (or tap **Talk to Sir** in Poll).\n\nAI replies pause for **24 hours** for direct chat with **${cleanOwner}**.\n\nTo start AI again anytime, send **"Start AI"** or **#on**.`,
     rightX + 12,
     midY + 27,
     {
       width: rightW - 24,
-      fontSize: skipAppDownloadPromo ? 7.9 : 7.35,
+      fontSize: skipAppDownloadPromo ? 7.7 : 7.0,
       color: "#1e293b",
-      lineGap: skipAppDownloadPromo ? 3.2 : 1.75,
+      lineGap: skipAppDownloadPromo ? 2.8 : 1.4,
       hasDeva: false,
       hasLatin,
     }
@@ -2456,10 +2456,10 @@ async function generateWelcomeLetterPdfBuffer({
   drawBox(doc, rightX + 12, tipBoxY, rightW - 24, 17, { radius: 4, fill: "#efe7d0", stroke: "#d2bc84", lineWidth: 0.7 });
   drawMixedParagraph(
     doc,
-    `Tip: Send **0** anytime for Quick Menu.`,
+    `Tip: Send **0** for Menu, or **Stop AI** to pause.`,
     rightX + 18,
     tipBoxY + 4.5,
-    { width: rightW - 36, fontSize: 7.0, color: "#0f172a", hasDeva: false, hasLatin }
+    { width: rightW - 36, fontSize: 6.9, color: "#0f172a", hasDeva: false, hasLatin }
   );
 
   // App Download Box (English)
@@ -2594,23 +2594,23 @@ async function generateWelcomeLetterPdfBuffer({
     });
     drawMixedParagraph(
       doc,
-      `बस **"Sir se baat"** या **"Stop AI"** लिखकर भेजें।\n\nइस चैट में AI उत्तर **24 घंटे** के लिए रुक जाएगा ताकि आप सीधे **${cleanOwner}** से बात कर सकें।\n\nAI को कभी भी फिर से चालू करने के लिए **#on** भेजें।`,
+      `AI को रोकने के लिए **"Stop AI"**, **"AI band"** या **"Sir se baat"** लिखें (या Poll में **सीधी बात** चुनें)।\n\nइस चैट में AI **24 घंटे** के लिए रुक जाएगा ताकि आप सीधे **${cleanOwner}** से बात कर सकें।\n\nफिर से चालू करने के लिए **"Start AI"** या **#on** लिखें।`,
       rightX + 12,
       hMidY + 27,
       {
         width: rightW - 24,
-        fontSize: skipAppDownloadPromo ? 7.5 : 7.05,
+        fontSize: skipAppDownloadPromo ? 7.3 : 6.75,
         color: "#1e293b",
-        lineGap: skipAppDownloadPromo ? 2.6 : 1.5,
+        lineGap: skipAppDownloadPromo ? 2.4 : 1.35,
         hasDeva,
         hasLatin,
       }
     );
     const hTipBoxY = hMidY + hMidH - 25;
     drawBox(doc, rightX + 12, hTipBoxY, rightW - 24, 17, { radius: 4, fill: "#efe7d0", stroke: "#d2bc84", lineWidth: 0.7 });
-    drawMixedParagraph(doc, `मेनू के लिए चैट में **0** भेजें।`, rightX + 18, hTipBoxY + 4.2, {
+    drawMixedParagraph(doc, `मेनू के लिए **0** और AI रोकने को **Stop AI** भेजें।`, rightX + 18, hTipBoxY + 4.2, {
       width: rightW - 36,
-      fontSize: 6.9,
+      fontSize: 6.65,
       color: "#0f172a",
       hasDeva,
       hasLatin,
