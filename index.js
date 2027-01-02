@@ -487,7 +487,7 @@ let liveConfig = {
   pollMenuEnabled: false,
   voiceNoteEnabled: true,
   leadCaptureEnabled: true,
-  enableStaffAssistant: true,
+  enableStaffAssistant: false,
   enableAiActions: true,
   autoFollowup24hEnabled: true,
   aiSignatureEnabled: true,
@@ -510,6 +510,8 @@ let liveConfig = {
   schoolOpeningDate: "",
   classesStartDate: "",
   schoolOpeningNote: "",
+  openingDateActiveForBot: false,
+  classesStartDateActiveForBot: false,
   monthlyFeeBillingMode: "POST_STUDY_NEXT_MONTH",
   monthlyFeeStartMonth: "",
   monthlyFeeSlipStartDate: "",
@@ -581,6 +583,7 @@ let syncedTeachers = [];
 let syncedTimetables = [];
 let syncedSchoolUpiInfo = null;
 let syncedDiscountInfo = null;
+let hasLoadedBotConfigFromCloud = false;
 let syncHealthState = {
   hasServiceRoleKey: Boolean(SUPABASE_SERVICE_ROLE_KEY),
   lastRefreshAt: "",
@@ -1263,6 +1266,19 @@ function getStaffSet() {
   }
   return set;
 }
+
+function getAllBotSlotPhonesSet() {
+  const set = new Set();
+  for (const id of ALL_SLOT_IDS) {
+    const cfgPhone = normalizePhone10(liveConfig.slots?.[id]?.phone || "");
+    const livePhone = normalizePhone10(slotStates?.[id]?.connectedPhone || "");
+    if (cfgPhone.length === 10) set.add(cfgPhone);
+    if (livePhone.length === 10) set.add(livePhone);
+  }
+  return set;
+}
+
+const staffMenuActiveAt = new Map();
 
 function getSchoolInfoVars() {
   return {
@@ -3438,8 +3454,11 @@ async function runMonthlyAutoFeeSlipQueueGenerator({ manual = false } = {}) {
   const mins = getIstMinutesOfDay();
   const gate = resolveBotBillingGate();
 
-  // 1. Respect Padhai Start / School Opening Date, Custom Slip Start Date & First Billable Month before releasing monthly fee slips
+  // 1. Respect Padhai Start / School Opening Date, Activation State & First Billable Month before releasing monthly fee slips
   if (!manual && gate.holdUntilOpen) {
+    if (gate.mode !== "CUSTOM_MONTH" && !isOpeningDateAnnounceActive() && !isClassesStartAnnounceActive()) {
+      return { ok: true, skipped: "held_opening_and_classes_not_activated_yet" };
+    }
     if (!gate.gateDate && !gate.slipStartDate && !gate.effectiveFeeStartMonth) {
       return { ok: true, skipped: "held_unconfigured_opening_date" };
     }
@@ -4796,6 +4815,10 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
   const wantsAppDownload = /(?:(?:\bschool\+?\s*app|\bnsta\s*app|\bapk\b|play\s*store)|(?:app\s*(?:ka\s*)?link|download\s*(?:the\s*)?app|app\s*download|install\s*app|app\s*(?:bhej|bhejo|chahiye|de\s*do|dijiye|link)))/i.test(
     lower
   );
+  const wantsOpeningQuestion = /(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|padhai\s*kab|classes?\s*start|school\s*kab\s*chalu)/i.test(
+    lower
+  );
+  const wantsNoticeOrHoliday = /(notice|chhutti|chutti|holiday|vacation|band\s*hai|aaj\s*band|kal\s*band)/i.test(lower);
   if (wantsOpeningQuestion && !wantsFee && !wantsAttendance) {
     return formatSchoolOpeningReply();
   }
@@ -4813,7 +4836,8 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
       !wantsTimetable &&
       !wantsTeachers &&
       !wantsResultOrBus &&
-      !wantsNoticeOrHoliday);
+      !wantsNoticeOrHoliday &&
+      !wantsOpeningQuestion);
 
   if (wantsFullCard || (wantsFee && wantsAttendance)) {
     const cards = students
@@ -5570,15 +5594,17 @@ function formatStaffClassFeeReply(clsToken) {
 function tryHandleStaffQuery({ slotId, chatKey, senderName, incomingText }) {
   const lower = String(incomingText || "").toLowerCase().trim();
   const choice = parseMenuOptionChoice(incomingText);
+  const staffMenuFresh = Date.now() - (staffMenuActiveAt.get(chatKey) || 0) < 10 * 60 * 1000;
 
-  if (choice === 1 || choice === 2) {
+  if (staffMenuFresh && (choice === 1 || choice === 2)) {
     return formatStaffAttendanceReply(choice === 2 ? "" : incomingText);
   }
-  if (choice === 3) return formatStaffFeeCollectionReply();
-  if (choice === 4) return formatStaffLeadsReply();
-  if (choice === 5) {
+  if (staffMenuFresh && choice === 3) return formatStaffFeeCollectionReply();
+  if (staffMenuFresh && choice === 4) return formatStaffLeadsReply();
+  if (staffMenuFresh && choice === 5) {
     const pauseMs = Math.max(1, Number(liveConfig.humanPauseMinutes || 15)) * 60 * 1000;
     humanPausedUntil.set(chatKey, Date.now() + pauseMs);
+    staffMenuActiveAt.delete(chatKey);
     return `Theek hai *${senderName || "Sir"}*! Bot sirf is chat me ${formatPauseDurationLabel(liveConfig.humanPauseMinutes || 15)} ke liye pause ho gaya hai. Wapas chalu karne ke liye *#on* likhein.`;
   }
 
@@ -5636,7 +5662,8 @@ function tryHandleStaffQuery({ slotId, chatKey, senderName, incomingText }) {
   if (/(lead|enquiry|inquiry|naya admission list)/i.test(lower)) {
     return formatStaffLeadsReply();
   }
-  if (isGreetingOrMenuCommand(incomingText) || /^(staff|report|summary)$/i.test(lower)) {
+  if (/^(?:#staff|staff\s*menu|staff\s*assistant|staff\s*report)$/i.test(lower)) {
+    staffMenuActiveAt.set(chatKey, Date.now());
     return buildStaffMenuText(senderName);
   }
   return null;
@@ -5962,9 +5989,11 @@ function formatSingleClassAdmissionEstimate(row, info) {
   const oneTimeSum = reg + explicitAdm;
   const annualSum = kit + dev + exam + annualExtra + extraCharges;
   const gate = resolveBotBillingGate();
-  const feeStartLabel = gate.effectiveFeeStartMonth
-    ? new Date(`${gate.effectiveFeeStartMonth}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })
-    : "";
+  const anyScheduleAnnounceActive = isOpeningDateAnnounceActive() || isClassesStartAnnounceActive();
+  const feeStartLabel =
+    anyScheduleAnnounceActive && gate.effectiveFeeStartMonth
+      ? new Date(`${gate.effectiveFeeStartMonth}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })
+      : "";
 
   const extraCustomLines =
     customItems.length > 0
@@ -6846,25 +6875,105 @@ function formatIstLongDate(ymd) {
   }
 }
 
+function isOpeningDateAnnounceActive() {
+  if (liveConfig.openingDateActiveForBot === true) return true;
+  if (!hasLoadedBotConfigFromCloud && syncedSchoolMeta?.openingDateActiveForBot === true) return true;
+  return false;
+}
+
+function isClassesStartAnnounceActive() {
+  if (liveConfig.classesStartDateActiveForBot === true) return true;
+  if (!hasLoadedBotConfigFromCloud && syncedSchoolMeta?.classesStartDateActiveForBot === true) return true;
+  return false;
+}
+
 function getSchoolOpeningInfo() {
-  const rawDate = String(liveConfig.schoolOpeningDate || syncedSchoolMeta?.schoolOpeningDate || "").trim();
-  const rawClassesDate = String(liveConfig.classesStartDate || syncedSchoolMeta?.classesStartDate || "").trim();
-  const note = String(liveConfig.schoolOpeningNote || syncedSchoolMeta?.schoolOpeningNote || "").trim();
-  const formatted = formatIstLongDate(rawDate);
-  const formattedClassesDate = formatIstLongDate(rawClassesDate);
-  return { rawDate, formatted, rawClassesDate, formattedClassesDate, note };
+  const showOpening = isOpeningDateAnnounceActive();
+  const showClasses = isClassesStartAnnounceActive();
+  const rawDate = showOpening
+    ? String(liveConfig.schoolOpeningDate || syncedSchoolMeta?.schoolOpeningDate || "").trim()
+    : "";
+  const rawClassesDate = showClasses
+    ? String(liveConfig.classesStartDate || syncedSchoolMeta?.classesStartDate || "").trim()
+    : "";
+  const note =
+    showOpening || showClasses
+      ? String(liveConfig.schoolOpeningNote || syncedSchoolMeta?.schoolOpeningNote || "").trim()
+      : "";
+  const formatted = rawDate ? formatIstLongDate(rawDate) : "";
+  const formattedClassesDate = rawClassesDate ? formatIstLongDate(rawClassesDate) : "";
+  return {
+    rawDate,
+    formatted,
+    rawClassesDate,
+    formattedClassesDate,
+    note,
+    openingActive: showOpening,
+    classesActive: showClasses,
+  };
 }
 
 function formatSchoolOpeningReply() {
   const info = getSchoolInfoVars();
   const op = getSchoolOpeningInfo();
   const gate = resolveBotBillingGate();
-  const feeStartLabel = gate.effectiveFeeStartMonth
-    ? new Date(`${gate.effectiveFeeStartMonth}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })
-    : "";
+  const feeStartLabel =
+    (op.openingActive || op.classesActive) && gate.effectiveFeeStartMonth
+      ? new Date(`${gate.effectiveFeeStartMonth}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })
+      : "";
+  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
+
   if (!op.formatted && !op.formattedClassesDate && !op.note && !feeStartLabel) {
-    return formatHolidaysAndNoticesReply();
+    if (mode === "BILINGUAL_PAIRED") {
+      return (
+        `${getIstGreeting()}! 🏫 *${info.schoolName} — School Opening & Classes Schedule*\n\n` +
+        `⏳ *Update:* The official *School Opening Date* and *Regular Classes Start Date* have *not been finalized yet*.\n` +
+        `As soon as the school administration confirms the final dates, all parents will be informed here on WhatsApp and the School App.\n\n` +
+        `📍 *Address:* ${info.address}\n` +
+        `📞 *Office Helpline:* ${info.contact}\n` +
+        `_(Send *0* for Main Menu)_\n\n` +
+        `───────────────\n` +
+        `🇮🇳 *हिंदी (Hindi):*\n` +
+        `🏫 *${info.schoolName} — विद्यालय खुलने एवं पढ़ाई की सूचना*\n\n` +
+        `⏳ *सूचना:* अभी *स्कूल खुलने की तारीख (Opening Date)* और *नियमित पढ़ाई शुरू होने की तारीख* तय (फाइनल) नहीं हुई है।\n` +
+        `विद्यालय प्रशासन द्वारा अंतिम तारीख तय होते ही सभी अभिभावकों को यहीं व्हाट्सएप और स्कूल ऐप पर सूचित कर दिया जाएगा।\n\n` +
+        `📍 *पता:* ${info.address}\n` +
+        `📞 *कार्यालय संपर्क:* ${info.contact}\n` +
+        `_(मुख्य मेन्यू के लिए *0* भेजें)_`
+      );
+    }
+    return (
+      `${getIstGreeting()}! 🏫 *${info.schoolName} — School Opening & Classes Schedule*\n\n` +
+      `⏳ *Update:* Abhi *School Opening Date* aur *Padhai (Classes) Start Date* final nahi hui hai. Tay hote hi sabhi parents ko WhatsApp aur App par official suchna bheji jayegi.\n\n` +
+      `📍 *Address:* ${info.address}\n` +
+      `📞 *Office Helpline:* ${info.contact}\n\n` +
+      `_Menu ke liye *0* bhejein._`
+    );
   }
+
+  if (mode === "BILINGUAL_PAIRED") {
+    return (
+      `${getIstGreeting()}! 🏫 *${info.schoolName} — School Opening & Classes Schedule*\n\n` +
+      (op.formatted ? `🎉 *School Opening Date:* *${op.formatted}*\n` : "") +
+      (op.formattedClassesDate ? `📚 *Regular Classes Start Date:* *${op.formattedClassesDate}*\n` : "") +
+      (feeStartLabel ? `💳 *Monthly Fee Billing Starts:* *${feeStartLabel}*\n` : "") +
+      (op.note ? `📝 *Special Note:* ${op.note}\n` : "") +
+      `\n📍 *Address:* ${info.address}\n` +
+      `📞 *Office Helpline:* ${info.contact}\n` +
+      `_(Send *0* for Main Menu)_\n\n` +
+      `───────────────\n` +
+      `🇮🇳 *हिंदी (Hindi):*\n` +
+      `🏫 *${info.schoolName} — विद्यालय खुलने एवं पढ़ाई का कार्यक्रम*\n\n` +
+      (op.formatted ? `🎉 *स्कूल खुलने की तारीख (Opening):* *${op.formatted}*\n` : "") +
+      (op.formattedClassesDate ? `📚 *नियमित पढ़ाई शुरू होने की तारीख:* *${op.formattedClassesDate}*\n` : "") +
+      (feeStartLabel ? `💳 *मासिक शुल्क प्रारंभ:* *${feeStartLabel}*\n` : "") +
+      (op.note ? `📝 *विशेष सूचना:* ${op.note}\n` : "") +
+      `\n📍 *पता:* ${info.address}\n` +
+      `📞 *कार्यालय हेल्पलाइन:* ${info.contact}\n` +
+      `_(मुख्य मेन्यू के लिए *0* भेजें)_`
+    );
+  }
+
   return (
     `${getIstGreeting()}! 🏫 *${info.schoolName} — School Opening & Classes Schedule*\n\n` +
     (op.formatted ? `🎉 *स्कूल खुलने की तारीख (Opening):* *${op.formatted}*\n` : "") +
@@ -6892,11 +7001,14 @@ function formatHolidaysAndNoticesReply() {
           )
           .join("\n")
       : "";
-  const openingBanner = op.formatted || op.note
-    ? `🏫 *School Opening Update:* ${op.formatted ? `*${op.formatted}*` : ""}${op.note ? ` — ${op.note}` : ""}\n\n`
-    : "";
+  const openingParts = [];
+  if (op.formatted) openingParts.push(`Opening: *${op.formatted}*`);
+  if (op.formattedClassesDate) openingParts.push(`Classes Start: *${op.formattedClassesDate}*`);
+  if (op.note) openingParts.push(op.note);
+  const openingBanner = openingParts.length > 0 ? `🏫 *School Opening Update:* ${openingParts.join(" | ")}\n\n` : "";
+  const titleLabel = openingParts.length > 0 ? "Opening, Holidays & Notice Board" : "Holidays & Notice Board";
   return (
-    `${getIstGreeting()}! 🙏 *${info.schoolName} — Opening, Holidays & Notice Board*\n\n` +
+    `${getIstGreeting()}! 🙏 *${info.schoolName} — ${titleLabel}*\n\n` +
     `${openingBanner}` +
     `${noticeBlock}` +
     (holidayLines ? `\n\n🗓️ *Aagami Chhuttiyan (School Holidays):*\n${holidayLines}` : "") +
@@ -9258,6 +9370,7 @@ async function refreshSchoolConfigFromSupabase() {
       dirRes?.error?.message || cfgRes?.error?.message || "";
 
     if (cfgRes?.data?.data && typeof cfgRes.data.data === "object") {
+      hasLoadedBotConfigFromCloud = true;
       syncHealthState.lastConfigLoadedAt = nowIso;
       const d = cfgRes.data.data;
       const nextSlots = {};
@@ -9304,7 +9417,7 @@ async function refreshSchoolConfigFromSupabase() {
         pollMenuEnabled: d.pollMenuEnabled === true,
         voiceNoteEnabled: d.voiceNoteEnabled !== false,
         leadCaptureEnabled: d.leadCaptureEnabled !== false,
-        enableStaffAssistant: d.enableStaffAssistant !== false,
+        enableStaffAssistant: d.enableStaffAssistant === true,
         enableAiActions: d.enableAiActions !== false,
         autoFollowup24hEnabled: d.autoFollowup24hEnabled !== false,
         aiSignatureEnabled: d.aiSignatureEnabled !== false,
@@ -9339,6 +9452,8 @@ async function refreshSchoolConfigFromSupabase() {
         schoolOpeningDate: String(d.schoolOpeningDate || liveConfig.schoolOpeningDate || "").trim(),
         classesStartDate: String(d.classesStartDate || liveConfig.classesStartDate || "").trim(),
         schoolOpeningNote: String(d.schoolOpeningNote || liveConfig.schoolOpeningNote || "").trim(),
+        openingDateActiveForBot: d.openingDateActiveForBot === true,
+        classesStartDateActiveForBot: d.classesStartDateActiveForBot === true,
         monthlyFeeBillingMode:
           d.monthlyFeeBillingMode === "SAME_OPENING_MONTH" || d.monthlyFeeBillingMode === "CUSTOM_MONTH"
             ? d.monthlyFeeBillingMode
@@ -9713,7 +9828,9 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     if (openingInfo.formatted) opParts.push(`School Opening Date: ${openingInfo.formatted}`);
     if (openingInfo.formattedClassesDate) opParts.push(`Padhai / Classes Start Date: ${openingInfo.formattedClassesDate}`);
     if (openingInfo.note) opParts.push(`Note: ${openingInfo.note}`);
-    dynamicContext += `\n[SCHOOL OPENING DATE & CLASSES START]: ${opParts.join(" | ")}. (Agar koi pooche ki school kab khulega, opening kab hai, ya padhai/classes kab start hongi — to bilkul yahi dates aur note batayein.)\n`;
+    dynamicContext += `\n[SCHOOL OPENING DATE & CLASSES START]: ${opParts.join(" | ")}. (Agar koi pooche ki school kab khulega, opening kab hai, ya padhai/classes kab start hongi — to bilkul yahi active dates batayein.${!openingInfo.formatted ? " Note: School Opening Date abhi active/final nahi ki gayi hai — uska koi date mat batayein." : ""}${!openingInfo.formattedClassesDate ? " Note: Padhai / Classes Start Date abhi active/final nahi ki gayi hai — uska koi date mat batayein." : ""})\n`;
+  } else {
+    dynamicContext += `\n[SCHOOL OPENING DATE & CLASSES START — NOT FINALIZED YET]: School Opening Date aur Regular Classes (Padhai) Start Date abhi FINAL / ACTIVE NAHI ki gayi hai. Agar koi pooche ki school kab khulega, opening kab hai, ya padhai/classes kab start hongi — to bilkul koi bhi tarikh ya mahina (jaise January, February, March, April, etc.) mat batayein. Sirf vinamrata se kahein ki School Opening Date aur Regular Classes Start Date abhi final nahi hui hai aur tay hote hi official suchna di jayegi.\n`;
   }
   if (liveConfig.liveNotice) {
     dynamicContext += `\n[LIVE SCHOOL NOTICE]: ${liveConfig.liveNotice}\n`;
@@ -9797,9 +9914,10 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     )
     .join(" | ");
   const billingGateInfo = resolveBotBillingGate();
-  const billingGateContextNote = billingGateInfo.effectiveFeeStartMonth
-    ? ` Monthly fee billing starts from ${billingGateInfo.effectiveFeeStartMonth}.`
-    : "";
+  const billingGateContextNote =
+    (isOpeningDateAnnounceActive() || isClassesStartAnnounceActive()) && billingGateInfo.effectiveFeeStartMonth
+      ? ` Monthly fee billing starts from ${billingGateInfo.effectiveFeeStartMonth}.`
+      : "";
   dynamicContext += `\n[CLASS-WISE FEE CHART]: ${feeChartContext}\n(IMPORTANT RULE FOR ADMISSION FEES & VAN SUVIDHA:
 1. Hamesha App ke SYNCED FEE CHART ke exact values use karein — kabhi ₹0 na dikhayein jab values chart me maujood hon.
 2. Jab Class pata ho to SIRF usi 1 class ka saaf total breakdown dein aur HAMESHA saaf-saaf batayein ki **Admission ke samay 1 Month ki Advance Monthly Tuition Fee bhi saath me lagegi** (ye First-Time Total me shamil hai — 3 ya 6 mahine ki ek saath nahi, sirf 1 month advance). Registration/Admission fee sirf 1 baar lagti hai, Annual/Kit/Exam saal me 1 baar, aur baaki har mahine sirf Monthly Tuition Fee hi lagegi.${billingGateContextNote}
@@ -10072,9 +10190,24 @@ function executeSchoolSearchTool({
   }
 
   if (category === "holidays_notices" || category === "all") {
+    const activeOpening = getSchoolOpeningInfo();
     result.liveNotice = liveConfig.liveNotice || "";
     result.notices = Array.isArray(syncedNotices) ? syncedNotices.slice(0, 8) : [];
     result.holidays = Array.isArray(syncedHolidays) ? syncedHolidays.slice(0, 12) : [];
+    result.openingSchedule =
+      activeOpening.formatted || activeOpening.formattedClassesDate || activeOpening.note
+        ? {
+            active: true,
+            schoolOpeningDate: activeOpening.formatted || null,
+            classesStartDate: activeOpening.formattedClassesDate || null,
+            note: activeOpening.note || null,
+          }
+        : {
+            active: false,
+            status: "NOT_FINALIZED_YET",
+            instruction:
+              "Opening Date and Padhai Start Date are NOT finalized/active yet. Do NOT tell any opening or classes start date.",
+          };
   }
 
   if (category === "staff_summary" && isWhitelistedStaff) {
@@ -10083,10 +10216,25 @@ function executeSchoolSearchTool({
   }
 
   if (category === "school_info" || category === "all") {
+    const activeOpening = getSchoolOpeningInfo();
     result.schoolInfo = info;
     result.sirStatus = getActiveSirStatusNote() || liveConfig.sirLiveStatus?.mode || "AUTO";
     result.dailyRoutineChart = liveConfig.dailyRoutineChart || "";
     result.faqKnowledge = liveConfig.schoolFaqKnowledge || "";
+    result.openingSchedule =
+      activeOpening.formatted || activeOpening.formattedClassesDate || activeOpening.note
+        ? {
+            active: true,
+            schoolOpeningDate: activeOpening.formatted || null,
+            classesStartDate: activeOpening.formattedClassesDate || null,
+            note: activeOpening.note || null,
+          }
+        : {
+            active: false,
+            status: "NOT_FINALIZED_YET",
+            instruction:
+              "Opening Date and Padhai Start Date are NOT finalized/active yet. Never share any unactivated opening or padhai start date.",
+          };
   }
 
   return result;
@@ -11527,7 +11675,7 @@ async function sendMissedCallWarmReply({
     recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "self_call", phone: cleanPhone10 || cleanLidJid });
     return { sent: false, reason: "self_call" };
   }
-  if (cleanPhone10 && (getIgnoreSet().has(cleanPhone10) || getStaffSet().has(cleanPhone10))) {
+  if (cleanPhone10 && (getIgnoreSet().has(cleanPhone10) || getStaffSet().has(cleanPhone10) || getAllBotSlotPhonesSet().has(cleanPhone10))) {
     recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "ignored_or_staff", phone: cleanPhone10 });
     return { sent: false, reason: "ignored_or_staff" };
   }
@@ -12387,17 +12535,33 @@ async function startWhatsAppSlot(slotId) {
             }
           }
 
-          // Rule 3: Family / Friend Ignore List
+          // Rule 3: Family / Friend Ignore List & Staff-to-Staff Silent Shield
           if (senderPhone10 && getIgnoreSet().has(senderPhone10)) {
             recordDebugEvent(slotId, "IGNORED_FAMILY_LIST");
             continue;
+          }
+
+          const isStaffOrBotPeer = Boolean(
+            senderPhone10 &&
+              (getStaffSet().has(senderPhone10) || getAllBotSlotPhonesSet().has(senderPhone10))
+          );
+          if (isStaffOrBotPeer && liveConfig.enableStaffAssistant !== true) {
+            const cmdTrim = String(incomingText || "").trim();
+            const isExplicitAdminSysCmd =
+              /^(?:#(?:routine|class|drive|busy|free|available|status|on|off|pause|resume)\b|(?:confirm|approve|reject)\s+\d+)/i.test(
+                cmdTrim
+              );
+            if (!isExplicitAdminSysCmd) {
+              recordDebugEvent(slotId, "IGNORED_STAFF_CHAT", { phone: senderPhone10 });
+              continue;
+            }
           }
 
           const resolvedCtx = resolveParentContext(chatKey, senderPhone10);
           let parentMatch = resolvedCtx.parentMatch;
           let isRegisteredParent = resolvedCtx.isRegisteredParent;
           const isWhitelistedStaff = Boolean(
-            liveConfig.enableStaffAssistant !== false &&
+            liveConfig.enableStaffAssistant === true &&
               senderPhone10 &&
               getStaffSet().has(senderPhone10)
           );
@@ -12846,21 +13010,29 @@ async function startWhatsAppSlot(slotId) {
               senderName: senderName || "Sir",
               incomingText,
             });
-            if (staffReply) {
-              await sendAndTrack(staffReply);
-              recordChatHistoryTurn(chatKey, incomingText, staffReply);
-              recordChatLog({
-                slotId,
-                phone: senderPhone10,
-                senderName: senderName || "Staff",
-                senderType: "STAFF",
-                queryType: "STAFF",
-                incomingText,
-                replyPreview: staffReply,
-              });
-              continue;
+              if (staffReply) {
+                await sendAndTrack(staffReply);
+                recordChatHistoryTurn(chatKey, incomingText, staffReply);
+                recordChatLog({
+                  slotId,
+                  phone: senderPhone10,
+                  senderName: senderName || "Staff",
+                  senderType: "STAFF",
+                  queryType: "STAFF",
+                  incomingText,
+                  replyPreview: staffReply,
+                });
+                continue;
+              }
+              const explicitStaffSchoolQuery =
+                /\b(attendance|present|absent|haziri|fee|fees|dues|baki|collection|lead|leads|student|marks|marksheet|admit\s*card|receipt|slip|rasid)\b/i.test(
+                  incomingText
+                ) || /^#staff\b/i.test(incomingText.trim());
+              if (!explicitStaffSchoolQuery) {
+                recordDebugEvent(slotId, "IGNORED_STAFF_CASUAL_CHAT", { phone: senderPhone10 });
+                continue;
+              }
             }
-          }
 
           // Rule 6b: Direct User AI Pause / Silence ("Stop AI", "AI Band", "AI Chup", "Sir se baat")
           if (!isWhitelistedStaff) {
@@ -13487,7 +13659,10 @@ async function startWhatsAppSlot(slotId) {
               } else if (/(bus|van|transport|gaadi|stop|route)/i.test(qLower) && !/(fee|admission|discount)/i.test(qLower)) {
                 zeroCallReply = formatBusRoutesQueryReply(effectiveIncomingText, chatKey);
                 zeroCallTag = "BUS_ZERO";
-              } else if (/(notice|holiday|chhutti\s*hai|chutti\s*hai|kab\s*band|kab\s*khulega)/i.test(qLower)) {
+              } else if (/(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|padhai\s*kab|classes?\s*start|school\s*kab\s*chalu)/i.test(qLower)) {
+                zeroCallReply = formatSchoolOpeningReply();
+                zeroCallTag = "OPENING_ZERO";
+              } else if (/(notice|holiday|chhutti\s*hai|chutti\s*hai|kab\s*band)/i.test(qLower)) {
                 zeroCallReply = formatHolidaysAndNoticesReply();
                 zeroCallTag = "NOTICE_ZERO";
               }
@@ -14215,7 +14390,7 @@ app.get("/", (_req, res) => {
   res.json({
     ok: true,
     service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Vision OCR + Safe 24h Follow-Up)`,
-    version: "3.5.0",
+    version: "3.5.2",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -14317,7 +14492,7 @@ app.get("/api/debug", (req, res) => {
   const geminiStatus = buildGeminiStatusPayload();
   res.json({
     ok: true,
-    version: "3.5.0",
+    version: "3.5.2",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -14424,7 +14599,7 @@ app.post("/api/test-poll-menu", async (req, res) => {
     slotId: conn.slotId,
     targetJid,
     pollMenuEnabled: liveConfig.pollMenuEnabled === true,
-    version: "3.5.0",
+    version: "3.5.2",
   });
 });
 
@@ -14456,7 +14631,7 @@ app.get("/api/qr-state", (req, res) => {
   }
   res.json({
     ok: true,
-    version: "3.5.0",
+    version: "3.5.2",
     maxSlots: MAX_SLOTS,
     replyMode: liveConfig.replyMode,
     pollMenuEnabled: liveConfig.pollMenuEnabled === true,
@@ -14799,7 +14974,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.0)</title>
+  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.2)</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
@@ -14835,8 +15010,8 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.0 — Classic 1–5 Menu + English→Hindi + PDF Outbox)</h1>
-    <div class="meta" id="top-meta">Version: <b>v3.5.0</b> · Menu: <b>${
+    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.2 — Classic 1–5 Menu + English→Hindi + Silent Staff)</h1>
+    <div class="meta" id="top-meta">Version: <b>v3.5.2</b> · Menu: <b>${
       liveConfig.pollMenuEnabled === true ? "Poll ON" : "Classic 1–5 Text ✓"
     }</b> · Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
@@ -14943,7 +15118,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
           var meta = document.getElementById("top-meta");
           if (meta) {
             meta.innerHTML =
-              "Version: <b>v" + esc(data.version || "3.5.0") +
+              "Version: <b>v" + esc(data.version || "3.5.2") +
               "</b> · Menu: <b>" + (data.pollMenuEnabled === true ? "Poll ON" : "Classic 1–5 Text ✓") +
               "</b> · Mode: <b>" + esc(data.replyMode) +
               "</b> · Parents: <b>" + data.parentsCount +
@@ -15104,7 +15279,7 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v3.5.0] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
+  console.log(`[Bot v3.5.2] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
   await refreshSchoolConfigFromSupabase();
   void flushGeminiStatsToSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
