@@ -28,7 +28,7 @@ const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
 const GEMINI_API_KEYS_RAW = String(process.env.GEMINI_API_KEYS || "").trim();
 const GEMINI_MODEL = String(process.env.GEMINI_MODEL || "gemini-3.5-flash").trim();
 const GEMINI_FALLBACK_MODEL = String(process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite").trim();
-const GEMINI_EXTRA_MODELS = ["gemini-helium", "gemini-4-hydrogen", "gemini-2.5-flash"];
+const GEMINI_EXTRA_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"];
 const MAX_SLOTS = Math.min(5, Math.max(1, Number(process.env.MAX_SLOTS || 5)));
 const ALL_SLOT_IDS = Array.from({ length: MAX_SLOTS }, (_, i) => i + 1);
 const SCHOOL_ID = String(process.env.SCHOOL_ID || "MySyHGP5AguNdisdPKRu").trim();
@@ -3845,6 +3845,29 @@ function phoneticSimplify(word) {
     .replace(/au/g, "o")
     .replace(/ou/g, "o")
     .replace(/(.)\1+/g, "$1");
+}
+
+function levenshteinDistance(a, b) {
+  const s = String(a || "");
+  const t = String(b || "");
+  if (s === t) return 0;
+  if (!s.length) return t.length;
+  if (!t.length) return s.length;
+  const cols = t.length + 1;
+  let prev = new Array(cols);
+  let curr = new Array(cols);
+  for (let j = 0; j < cols; j += 1) prev[j] = j;
+  for (let i = 1; i <= s.length; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j < cols; j += 1) {
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[t.length];
 }
 
 function withinEditDist1(a, b) {
@@ -13314,7 +13337,7 @@ app.get("/", (_req, res) => {
   res.json({
     ok: true,
     service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Vision OCR + Safe 24h Follow-Up)`,
-    version: "3.5.5",
+    version: "3.5.6",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -13415,7 +13438,7 @@ app.get("/api/debug", (req, res) => {
   const geminiStatus = buildGeminiStatusPayload();
   res.json({
     ok: true,
-    version: "3.5.5",
+    version: "3.5.6",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -13478,6 +13501,30 @@ app.post("/api/missed-call", async (req, res) => {
   return res.json({ ok: Boolean(outcome?.sent), ...outcome });
 });
 
+function buildSlotPublicState(slotId) {
+  const id = Number(slotId) || 1;
+  const st = slotStates[id] || createInitialSlotState(id);
+  const cfgSlot = liveConfig.slots?.[id] || {};
+  return {
+    slotId: id,
+    enabled: cfgSlot.enabled !== false,
+    label: String(cfgSlot.label || `Number ${id}`),
+    ownerName: getSlotOwnerName(id),
+    hasAdminPower: slotHasAdminPower(id),
+    status: st.status || "STARTING",
+    connectedPhone: st.connectedPhone || "",
+    phone: st.connectedPhone || null,
+    connectedName: st.connectedName || "",
+    qrDataUrl: st.qrDataUrl || "",
+    qrString: st.qrString || "",
+    pairingCode: st.pairingCode || "",
+    pairingPhone: st.pairingPhone || "",
+    lastError: st.lastError || "",
+    repliedCount: Number(st.repliedCount || 0),
+    voiceCount: Number(st.voiceCount || 0),
+  };
+}
+
 app.get("/api/qr-state", (req, res) => {
   if (!checkPin(req, res)) return;
   const slotsPublic = {};
@@ -13486,7 +13533,7 @@ app.get("/api/qr-state", (req, res) => {
   }
   res.json({
     ok: true,
-    version: "3.5.5",
+    version: "3.5.6",
     maxSlots: MAX_SLOTS,
     replyMode: liveConfig.replyMode,
     menuStyle: "CLASSIC_TEXT",
@@ -13828,7 +13875,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.5)</title>
+  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.6)</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
@@ -13864,8 +13911,8 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.5 — Classic 1–5 Menu + Staff/5-Slot AI Silent)</h1>
-    <div class="meta" id="top-meta">Version: <b>v3.5.5</b> · Menu: <b>Classic 1–5 Text ✓</b> · Staff AI: <b>OFF (Silent ✓)</b> · Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
+    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.6 — Classic 1–5 Menu + Staff/5-Slot AI Silent)</h1>
+    <div class="meta" id="top-meta">Version: <b>v3.5.6</b> · Menu: <b>Classic 1–5 Text ✓</b> · Staff AI: <b>OFF (Silent ✓)</b> · Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
   }</b> · Leads: <b>${cachedLeads.length}</b> · Logs: <b>${cachedChatLogs.length}</b> · Outbox Pending: <b>${
     (cachedOutboxDoc?.items || []).filter((i) => i.status === "PENDING").length
@@ -13970,7 +14017,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
           var meta = document.getElementById("top-meta");
           if (meta) {
             meta.innerHTML =
-              "Version: <b>v" + esc(data.version || "3.5.5") +
+              "Version: <b>v" + esc(data.version || "3.5.6") +
               "</b> · Menu: <b>Classic 1–5 Text ✓" +
               "</b> · Mode: <b>" + esc(data.replyMode) +
               "</b> · Parents: <b>" + data.parentsCount +
@@ -14131,7 +14178,7 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v3.5.5] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
+  console.log(`[Bot v3.5.6] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
   await refreshSchoolConfigFromSupabase();
   void flushGeminiStatsToSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
