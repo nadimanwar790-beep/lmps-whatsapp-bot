@@ -1,6 +1,6 @@
 {
   "name": "lmps-whatsapp-bot",
-  "version": "3.5.2",
+  "version": "3.5.5",
   "description": "Up to 5-Number Baileys v7 + Multi-Key Gemini 3.5 Flash Smart NSTA AI WhatsApp Assistant + Safe PDF Drip Outbox (Fee Demand Slips, Official Receipts, Non-NSTA Attendance & Multi-Child Family Mode) for SCHOOL+",
   "main": "index.js",
   "scripts": {

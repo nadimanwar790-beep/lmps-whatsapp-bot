@@ -484,7 +484,7 @@ let liveConfig = {
   enabled: true,
   replyMode: "SMART_PERSONAL_SAFE", // SMART_PERSONAL_SAFE | ALL_INCOMING
   autoMenuOnHi: true,
-  pollMenuEnabled: false,
+  menuStyle: "CLASSIC_TEXT",
   voiceNoteEnabled: true,
   leadCaptureEnabled: true,
   enableStaffAssistant: false,
@@ -580,6 +580,7 @@ let syncedBusRoutes = [];
 let syncedExamTimetables = [];
 let syncedHolidays = [];
 let syncedTeachers = [];
+let syncedStaffIgnorePhones = [];
 let syncedTimetables = [];
 let syncedSchoolUpiInfo = null;
 let syncedDiscountInfo = null;
@@ -701,8 +702,6 @@ const lastAutoMenuSentAt = new Map(); // chatKey -> epochMs (24h auto-menu gate)
 const firstIntroSentAt = new Map(); // chatKey -> epochMs (once-per-chat NSTA AI intro before menu)
 const welcomePdf2027SentAt = new Map(); // chatKey -> epochMs (legacy once-per-30d 2027 Welcome Letter PDF)
 const welcomePdfV2SentAt = new Map(); // chatKey -> epochMs (guarantees everyone receives updated Stop-AI Welcome PDF once)
-const sentPollMenuStore = new Map(); // pollMsgId -> Poll metadata + secret + lastSelectedHashesByVoter
-const processedPollVoteIds = new Set(); // pollUpdateMessageKey.id dedup
 const pendingPersonalWaitTimers = new Map(); // chatKey -> { timer, scheduledAt, slotId, texts: string[], lastImageRes: any }
 const lastManualAdminMsgAt = new Map(); // chatKey -> epochMs (when Admin manually sent a msg)
 let chatStateLoadedFromCloud = false;
@@ -775,7 +774,7 @@ function isExplicitMenuCommand(text) {
     .replace(/[^\p{L}\p{N}\s]/gu, "")
     .trim();
   if (!cleaned) return false;
-  return /^(menu|manu|meenu|main\s*menu|bot\s*menu|poll|polls|option|options|start|help|madad|0)(\s+(sir|ji|bot))?$/i.test(cleaned);
+  return /^(menu|manu|meenu|main\s*menu|bot\s*menu|option|options|start|help|madad|0)(\s+(sir|ji|bot))?$/i.test(cleaned);
 }
 
 function isGreetingOrMenuCommand(text) {
@@ -1257,8 +1256,17 @@ function slotHasAdminPower(slotId = 1) {
 function getStaffSet() {
   const raw = Array.isArray(liveConfig.staffPhones) ? liveConfig.staffPhones : [];
   const set = new Set(raw.map(normalizePhone10).filter((p) => p.length === 10));
+  for (const sp of Array.isArray(syncedStaffIgnorePhones) ? syncedStaffIgnorePhones : []) {
+    const p10 = normalizePhone10(sp);
+    if (p10.length === 10) set.add(p10);
+  }
+  for (const r of Array.isArray(syncedBusRoutes) ? syncedBusRoutes : []) {
+    const dp10 = normalizePhone10(r?.driverPhone || "");
+    if (dp10.length === 10) set.add(dp10);
+  }
+  const escPhone10 = normalizePhone10(liveConfig.escalationAlertPhone || "");
+  if (escPhone10.length === 10) set.add(escPhone10);
   for (const id of ALL_SLOT_IDS) {
-    if (!slotHasAdminPower(id)) continue;
     const cfgPhone = normalizePhone10(liveConfig.slots?.[id]?.phone || "");
     const livePhone = normalizePhone10(slotStates?.[id]?.connectedPhone || "");
     if (cfgPhone.length === 10) set.add(cfgPhone);
@@ -1274,6 +1282,24 @@ function getAllBotSlotPhonesSet() {
     const livePhone = normalizePhone10(slotStates?.[id]?.connectedPhone || "");
     if (cfgPhone.length === 10) set.add(cfgPhone);
     if (livePhone.length === 10) set.add(livePhone);
+  }
+  return set;
+}
+
+function getAllStaffAndSlotPhonesSet() {
+  const set = getStaffSet();
+  for (const p of getAllBotSlotPhonesSet()) {
+    set.add(p);
+  }
+  return set;
+}
+
+function getAllBotSlotLidSet() {
+  const set = new Set();
+  for (const id of ALL_SLOT_IDS) {
+    const rawLid = slotStates?.[id]?.sock?.user?.lid || "";
+    const normLid = normalizeLidJid(rawLid);
+    if (normLid) set.add(normLid);
   }
   return set;
 }
@@ -3101,7 +3127,8 @@ async function runDailyFeeDiscountAndPromiseScheduler({ forceDay = 0, manual = f
     const upiLine = upiId
       ? `\n\n📲 *Online UPI ID:* \`${upiId}\`\n_(Pay karke screenshot yahin WhatsApp par bhej dein — रसीद मिल जाएगी)_`
       : "";
-    const monthLabel = new Date(`${monthKey}-01T00:00:00`).toLocaleDateString("en-IN", {
+    const monthLabel = new Date(`${monthKey}-01T12:00:00+05:30`).toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
       month: "short",
       year: "numeric",
     });
@@ -3527,7 +3554,8 @@ async function runMonthlyAutoFeeSlipQueueGenerator({ manual = false } = {}) {
     const newlyQueued = [];
     const appPushMsgs = [];
     const schoolVars = getSchoolInfoVars();
-    const monthLabel = new Date(`${cycleMonthKey}-01T00:00:00`).toLocaleDateString("en-IN", {
+    const monthLabel = new Date(`${cycleMonthKey}-01T12:00:00+05:30`).toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
       month: "long",
       year: "numeric",
     });
@@ -4815,9 +4843,7 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
   const wantsAppDownload = /(?:(?:\bschool\+?\s*app|\bnsta\s*app|\bapk\b|play\s*store)|(?:app\s*(?:ka\s*)?link|download\s*(?:the\s*)?app|app\s*download|install\s*app|app\s*(?:bhej|bhejo|chahiye|de\s*do|dijiye|link)))/i.test(
     lower
   );
-  const wantsOpeningQuestion = /(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|padhai\s*kab|classes?\s*start|school\s*kab\s*chalu)/i.test(
-    lower
-  );
+  const wantsOpeningQuestion = isOpeningOrClassesStartQuestion(lower);
   const wantsNoticeOrHoliday = /(notice|chhutti|chutti|holiday|vacation|band\s*hai|aaj\s*band|kal\s*band)/i.test(lower);
   if (wantsOpeningQuestion && !wantsFee && !wantsAttendance) {
     return formatSchoolOpeningReply();
@@ -4941,16 +4967,21 @@ function tryBuildInstantParentDataReply({ chatKey, parentMatch, queryText, didJu
     const upiAddon = syncedSchoolUpiInfo?.upiId
       ? `\n\n📲 *Online Fee Payment UPI ID:* \`${syncedSchoolUpiInfo.upiId}\` _(Pay karke screenshot yahin bhej dein)_`
       : "";
-    return `${feeReply}${upiAddon}`;
+    const openingAddon =
+      wantsOpeningQuestion && !isOpeningScheduleFinalized() ? `\n\n${buildShortOpeningStatusLine()}` : "";
+    return `${feeReply}${upiAddon}${openingAddon}`;
   }
 
   if ((wantsAttendance || wantsHomework) && !wantsFee && !wantsResultOrBus && !wantsTimetable) {
-    return handleMenuOptionReply({
+    const acadReply = handleMenuOptionReply({
       chatKey,
       choice: 1,
       isRegisteredParent: true,
       parentMatch,
     });
+    const openingAddon =
+      wantsOpeningQuestion && !isOpeningScheduleFinalized() ? `\n\n${buildShortOpeningStatusLine()}` : "";
+    return `${acadReply}${openingAddon}`;
   }
 
   if (wantsTimetable && !wantsFee && !wantsAttendance && !wantsHomework) {
@@ -5520,7 +5551,7 @@ function formatStaffLeadsReply() {
     return "Abhi koi naya WhatsApp Admission Lead darj nahi hua hai.\n\n_Menu ke liye *0* bhejein._";
   }
   const lines = cachedLeads.slice(0, 6).map((l, idx) => {
-    const dt = l.createdAt ? new Date(l.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "";
+    const dt = l.createdAt ? new Date(l.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }) : "";
     return `${idx + 1}. *+91 ${l.phone}* (${l.senderName || "Visitor"}, ${dt})\n   📝 ${l.details}`;
   });
   return `🎓 *Latest WhatsApp Admission Leads:*\n${lines.join("\n\n")}\n\n_Menu ke liye *0* bhejein._`;
@@ -5992,7 +6023,11 @@ function formatSingleClassAdmissionEstimate(row, info) {
   const anyScheduleAnnounceActive = isOpeningDateAnnounceActive() || isClassesStartAnnounceActive();
   const feeStartLabel =
     anyScheduleAnnounceActive && gate.effectiveFeeStartMonth
-      ? new Date(`${gate.effectiveFeeStartMonth}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })
+      ? new Date(`${gate.effectiveFeeStartMonth}-01T12:00:00+05:30`).toLocaleDateString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          month: "long",
+          year: "numeric",
+        })
       : "";
 
   const extraCustomLines =
@@ -6450,32 +6485,6 @@ function scheduleChatStatePersist() {
           wp2Count += 1;
         }
       }
-      const savedPolls = [];
-      const pollCutoffMs = now - 48 * 60 * 60 * 1000;
-      const allPolls = Array.from(sentPollMenuStore.values())
-        .filter((p) => p && Number(p.createdAt || 0) >= pollCutoffMs && p.messageSecretB64)
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
-        .slice(0, 120);
-      for (const p of allPolls) {
-        savedPolls.push({
-          id: p.id,
-          slotId: p.slotId,
-          chatKey: p.chatKey,
-          chatJid: p.chatJid,
-          replyJid: p.replyJid,
-          sentToJid: p.sentToJid,
-          senderPhone10: p.senderPhone10,
-          senderName: p.senderName,
-          kind: p.kind,
-          title: p.title,
-          selectableCount: p.selectableCount,
-          optionsMeta: Array.isArray(p.optionsMeta) ? p.optionsMeta : [],
-          messageSecretB64: p.messageSecretB64,
-          lastSelectedByVoter: p.lastSelectedByVoter || {},
-          lastVoterTs: p.lastVoterTs || {},
-          createdAt: p.createdAt,
-        });
-      }
       const statePath = `schools/${SCHOOL_ID}/whatsapp_bot_state/main`;
       await supabase.from("kv_documents").upsert(
         {
@@ -6491,7 +6500,6 @@ function scheduleChatStatePersist() {
             firstIntroSentAt: introObj,
             welcomePdf2027SentAt: welcomePdfObj,
             welcomePdfV2SentAt: welcomePdfV2Obj,
-            sentPollMenus: savedPolls,
             updatedAt: new Date().toISOString(),
           },
           updated_at: new Date().toISOString(),
@@ -6686,70 +6694,6 @@ function buildMainMenuText(isRegisteredParent, parentMatch) {
   );
 }
 
-function buildMainMenuPollBannerText(isRegisteredParent, parentMatch) {
-  const info = getSchoolInfoVars();
-  const greet = getIstGreeting();
-  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
-  const isPaired = mode === "BILINGUAL_PAIRED";
-  const isInline = mode === "BILINGUAL_INLINE";
-
-  if (isRegisteredParent && parentMatch) {
-    const kidsLine = (parentMatch.students || [])
-      .map((s) => `${s.name} (${s.className})`)
-      .join(", ");
-    if (isPaired) {
-      return (
-        `${greet} *${parentMatch.parentName || "Guardian"}* Ji! 🙏\n` +
-        `Welcome to *${info.schoolName}* (${info.address}).\n` +
-        `*${info.schoolName}* (${info.address}) में आपका स्वागत है।\n` +
-        (kidsLine ? `👶 Student: *${kidsLine}*\nछात्र: *${kidsLine}*\n\n` : "\n") +
-        `Please select an option in the Poll below, or send your question / voice note:\n` +
-        `कृपया नीचे दिए गए पोल में से विकल्प चुनें, या अपना सवाल / आवाज़ संदेश भेजें:`
-      );
-    }
-    if (isInline) {
-      return (
-        `${greet} *${parentMatch.parentName || "Guardian"}* जी! 🙏\n` +
-        `*${info.schoolName}* (${info.address}) में आपका स्वागत (Welcome) है।\n` +
-        (kidsLine ? `👶 छात्र (Student): *${kidsLine}*\n\n` : "\n") +
-        `नीचे दिए गए पोल (Poll) में से विकल्प चुनें, या अपना सवाल / वॉइस नोट भेजें:`
-      );
-    }
-    return (
-      `${greet} *${parentMatch.parentName || "Guardian"}* ji! 🙏\n` +
-      `*${info.schoolName}* (${info.address}) me aapka welcome (swagat) hai.\n` +
-      (kidsLine ? `👶 Student: *${kidsLine}*\n\n` : "\n") +
-      `Niche diye Poll me se apna option TAP karein, ya apna sawal / voice note bhejein:`
-    );
-  }
-
-  if (isPaired) {
-    return (
-      `${greet}! 🙏\n` +
-      `Welcome to *${info.schoolName}* (${info.address}).\n` +
-      `*${info.schoolName}* (${info.address}) में आपका स्वागत है।\n\n` +
-      `Please select 1 option in the Poll below, or type your question:\n` +
-      `कृपया नीचे दिए गए पोल में से एक विकल्प चुनें, या अपना सवाल लिखें:\n\n` +
-      `_If you are an existing parent, please send your child's Name + Class along with your Registered Mobile Number or Father's Name._\n` +
-      `_यदि आप पहले से अभिभावक हैं, तो कृपया बच्चे के नाम और कक्षा के साथ पंजीकृत मोबाइल नंबर या पिता का नाम भेजें।_`
-    );
-  }
-
-  if (isInline) {
-    return (
-      `${greet}! 🙏 *${info.schoolName}* (${info.address}) में आपका स्वागत (Welcome) है।\n\n` +
-      `नीचे दिए गए पोल (Poll) में से एक विकल्प चुनें, या अपना सवाल लिखें:\n\n` +
-      `_यदि आप स्कूल के अभिभावक हैं (Existing Parent), तो बच्चे का *नाम + क्लास* के साथ *रजिस्टर्ड मोबाइल नंबर* या *पिता का नाम* भेजें।_`
-    );
-  }
-
-  return (
-    `${greet}! 🙏 *${info.schoolName}* (${info.address}) me aapka welcome (swagat) hai.\n\n` +
-    `Niche diye Poll me se apna option TAP karein, ya apna sawal likhein:\n\n` +
-    `_Agar aap school ke parent hain aur naye number se message kar rahe hain, to bachche ka *Naam + Class* ke saath *Registered Mobile Number* ya *Father Name* bhejein._`
-  );
-}
-
 function buildNoticesBlock() {
   const lines = [];
   if (liveConfig.liveNotice) {
@@ -6868,8 +6812,14 @@ function formatIstLongDate(ymd) {
   const clean = String(ymd || "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
   try {
-    const dt = new Date(`${clean}T00:00:00+05:30`);
-    return dt.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const dt = new Date(`${clean}T12:00:00+05:30`);
+    return dt.toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
   } catch {
     return clean;
   }
@@ -6885,6 +6835,53 @@ function isClassesStartAnnounceActive() {
   if (liveConfig.classesStartDateActiveForBot === true) return true;
   if (!hasLoadedBotConfigFromCloud && syncedSchoolMeta?.classesStartDateActiveForBot === true) return true;
   return false;
+}
+
+function isOpeningScheduleFinalized() {
+  return isOpeningDateAnnounceActive() || isClassesStartAnnounceActive();
+}
+
+function isOpeningOrClassesStartQuestion(text = "") {
+  const s = String(text || "").toLowerCase().trim();
+  if (!s) return false;
+  return /(?:kab\s*khul(?:e|ega|egi|enge|ta|ti)|kab\s*se\s*khul|school\s*kab\s*(?:open|start|chalu|khul)|reopen(?:ing)?\s*(?:date|kab)?|opening\s*(?:date|kab)|school\s*opening|session\s*(?:kab\s*)?(?:start|shuru|open|chalu)|naya\s*(?:session|satra)\s*(?:kab|date)?|class(?:es)?\s*kab\s*(?:se\s*)?(?:shuru|start|open|chalu|lagegi|lagega)|padhai\s*kab\s*(?:se\s*)?(?:shuru|start|chalu)?|classes?\s*start\s*(?:date|kab)|school\s*(?:start|open)\s*date|विद्यालय\s*खुलने|स्कूल\s*कब\s*(?:खुलेगा|खुल|शुरू|चालू|ओपन)|पढ़ाई\s*कब\s*(?:से\s*)?(?:शुरू|चालू)|नया\s*सत्र\s*कब)/i.test(
+    s
+  );
+}
+
+function looksLikeOpeningDateReply(text = "") {
+  const s = String(text || "").toLowerCase().trim();
+  if (!s) return false;
+  if (
+    /(?:not\s*(?:been\s*)?(?:final|decided|confirm)|final\s*nahi|tay\s*nahi|तय\s*(?:\(फाइनल\)\s*)?नहीं|फाइनल\s*नहीं|निर्धारित\s*नहीं|घोषित\s*नहीं|jald\s*suchna|जल्द\s*(?:ही\s*)?सूचना)/i.test(
+      s
+    ) &&
+    !/(?:\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर)|\d{1,2}[:.]\d{2}\s*(?:am|pm|बजे))/i.test(
+      s
+    )
+  ) {
+    return false;
+  }
+  return /(?:विद्यालय\s*खुलने\s*की\s*तिथि|स्कूल\s*खुलने\s*की\s*(?:तिथि|तारीख)|पढ़ाई\s*शुरू\s*होने\s*की\s*(?:तिथि|तारीख)|school\s*opening\s*date|regular\s*classes\s*start\s*date|classes?\s*will\s*(?:start|begin|resume)\s*(?:on|from)|school\s*will\s*(?:open|reopen|start)\s*(?:on|from)|स्कूल\s*(?:\d{1,2}\s*)?(?:जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|january|february|march|april|may|june|july|august|september|october|november|december).*?(?:खुलेगा|शुरू)|विद्यालय\s*(?:\d{1,2}\s*)?(?:जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|january|february|march|april|may|june|july|august|september|october|november|december).*?(?:खुलेगा|शुरू))/i.test(
+    s
+  );
+}
+
+function buildShortOpeningStatusLine() {
+  const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
+  if (mode === "BILINGUAL_PAIRED") {
+    return (
+      `⏳ *School Opening Update:* Official opening & classes start dates are *not finalized yet* — parents will be informed here once confirmed.\n` +
+      `_(स्कूल खुलने की तारीख अभी फाइनल नहीं हुई है — तय होते ही यहीं सूचना दी जाएगी।)_`
+    );
+  }
+  if (mode === "HINDI_ONLY") {
+    return `⏳ *सूचना:* अभी स्कूल खुलने की तारीख तय (फाइनल) नहीं हुई है — तय होते ही यहीं सूचना दी जाएगी।`;
+  }
+  if (mode === "ENGLISH_ONLY") {
+    return `⏳ *School Opening Update:* The school opening date is not finalized yet — parents will be notified as soon as it is confirmed.`;
+  }
+  return `⏳ *School Opening Update:* Abhi school khulne ki tarikh final nahi hui hai — tay hote hi jald suchna di jayegi.`;
 }
 
 function getSchoolOpeningInfo() {
@@ -6919,7 +6916,11 @@ function formatSchoolOpeningReply() {
   const gate = resolveBotBillingGate();
   const feeStartLabel =
     (op.openingActive || op.classesActive) && gate.effectiveFeeStartMonth
-      ? new Date(`${gate.effectiveFeeStartMonth}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })
+      ? new Date(`${gate.effectiveFeeStartMonth}-01T12:00:00+05:30`).toLocaleDateString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          month: "long",
+          year: "numeric",
+        })
       : "";
   const mode = String(liveConfig.replyLanguageMode || "BILINGUAL_PAIRED").toUpperCase();
 
@@ -7409,261 +7410,7 @@ function handleMenuOptionReply({ chatKey, choice, isRegisteredParent, parentMatc
   return null;
 }
 
-// ── 2-LEVEL HYBRID INTERACTIVE WHATSAPP POLL MENU ENGINE ──────────────────────
-function computePollOptionHashHex(optionText) {
-  return crypto.createHash("sha256").update(Buffer.from(String(optionText || ""), "utf8")).digest("hex");
-}
-
-function buildRestoredPollMessagePayload(entry) {
-  if (!entry?.messageSecretB64 || !Array.isArray(entry?.optionsMeta)) return undefined;
-  try {
-    const secretBuf = Buffer.from(entry.messageSecretB64, "base64");
-    if (!secretBuf || secretBuf.length < 16) return undefined;
-    return {
-      messageContextInfo: { messageSecret: secretBuf },
-      pollCreationMessage: {
-        name: String(entry.title || "School Menu"),
-        options: entry.optionsMeta.map((o) => ({ optionName: String(o.text || "") })),
-        selectableOptionsCount: Number(entry.selectableCount ?? 1),
-      },
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function getStoredPollMessageForBaileys(key) {
-  const id = key?.id;
-  if (!id) return undefined;
-  const entry = sentPollMenuStore.get(id);
-  if (!entry) return undefined;
-  if (entry.pollMessagePayload) return entry.pollMessagePayload;
-  const rebuilt = buildRestoredPollMessagePayload(entry);
-  if (rebuilt) entry.pollMessagePayload = rebuilt;
-  return rebuilt;
-}
-
-function extractPollMessageSecretBytes(sentMsg) {
-  const m =
-    sentMsg?.message?.ephemeralMessage?.message ||
-    sentMsg?.message?.viewOnceMessage?.message ||
-    sentMsg?.message?.viewOnceMessageV2?.message ||
-    sentMsg?.message;
-  const raw =
-    m?.messageContextInfo?.messageSecret ||
-    sentMsg?.message?.messageContextInfo?.messageSecret ||
-    null;
-  if (!raw) return null;
-  try {
-    const buf = Buffer.from(raw);
-    return buf.length >= 16 ? buf : null;
-  } catch {
-    return null;
-  }
-}
-
-function rememberSentPollMenu(entry) {
-  if (!entry?.id) return;
-  sentPollMenuStore.set(entry.id, entry);
-  if (sentPollMenuStore.size > 220) {
-    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
-    for (const [k, v] of sentPollMenuStore.entries()) {
-      if (sentPollMenuStore.size <= 160) break;
-      if (!v || Number(v.createdAt || 0) < cutoff) {
-        sentPollMenuStore.delete(k);
-      }
-    }
-    while (sentPollMenuStore.size > 200) {
-      const oldestKey = sentPollMenuStore.keys().next().value;
-      if (!oldestKey) break;
-      sentPollMenuStore.delete(oldestKey);
-    }
-  }
-  scheduleChatStatePersist();
-}
-
-function classifyFeeRowGroup(className = "") {
-  const lower = String(className || "").toLowerCase();
-  if (/(nursery|nur|l\.?k\.?g|u\.?k\.?g|play|kg|prep)/i.test(lower)) return "pre";
-  const m = lower.match(/\b(10|1|2|3|4|5|6|7|8|9)\b/) || lower.match(/\b(x|ix|viii|vii|vi|v|iv|iii|ii|i)\b/);
-  if (!m) return "other";
-  const tok = m[1];
-  const romanMap = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 };
-  const num = Number(tok) || romanMap[tok] || 0;
-  if (num >= 1 && num <= 5) return "primary";
-  if (num >= 6 && num <= 10) return "higher";
-  return "other";
-}
-
-function sanitizePollOptionsList(rawOptions = []) {
-  const seen = new Set();
-  const out = [];
-  for (const item of rawOptions) {
-    if (!item || !item.text) continue;
-    const cleanText = String(item.text).replace(/\s+/g, " ").trim().slice(0, 96);
-    if (!cleanText || seen.has(cleanText)) continue;
-    seen.add(cleanText);
-    out.push({
-      ...item,
-      text: cleanText,
-      hashHex: computePollOptionHashHex(cleanText),
-    });
-    if (out.length >= 12) break;
-  }
-  return out;
-}
-
-function buildPollMenuSpec({ kind = "MAIN_MENU", isRegisteredParent = false, parentMatch = null, extra = {} }) {
-  const info = getSchoolInfoVars();
-  const greet = getIstGreeting();
-  const kidsShort =
-    isRegisteredParent && parentMatch && Array.isArray(parentMatch.students) && parentMatch.students.length > 0
-      ? parentMatch.students
-          .slice(0, 2)
-          .map((s) => `${s.name} (${s.className})`)
-          .join(", ")
-      : "";
-  const parentTitleTag = parentMatch?.parentName ? `${parentMatch.parentName} Ji` : "Parent Ji";
-
-  if (kind === "MAIN_MENU") {
-    if (isRegisteredParent && parentMatch) {
-      const title =
-        `${greet} ${parentTitleTag}! 🙏\n` +
-        (kidsShort ? `👶 ${kidsShort}\n` : `${info.schoolName}\n`) +
-        `👇 Option par TAP karein (ya 1-5 likhein):`;
-      const options = sanitizePollOptionsList([
-        { text: "1. 📚 Attendance, Homework & ID Card", action: "OPEN_SUB_ACADEMICS", choice: 1 },
-        { text: "2. 💳 Fee Dues, UPI & PDF Receipt", action: "OPEN_SUB_FEES", choice: 2 },
-        { text: "3. 📢 School Notice Board & Holidays", action: "M_NOTICES", choice: 3 },
-        { text: "4. 🏆 Result, Admit Card & Transport", action: "OPEN_SUB_EXAMS_TRANSIT", choice: 4 },
-        { text: "5. 👨‍🏫 Sir se Seedhi Baat (Pause AI)", action: "M_PAUSE_SIR", choice: 5 },
-      ]);
-      return { kind, title: title.slice(0, 245), selectableCount: 1, options };
-    }
-
-    const title =
-      `${greet}! 🙏 ${info.schoolName}\n` +
-      `👇 Option par TAP karein (ya 1-5 likhein):`;
-    const options = sanitizePollOptionsList([
-      { text: "1. 🎓 Naya Admission & Class Fee Chart", action: "OPEN_VISITOR_ADMISSION_GROUPS", choice: 1 },
-      { text: "2. 🚌 School Timing, Bus Routes & Notice", action: "OPEN_VISITOR_CAMPUS_BUS", choice: 2 },
-      { text: "3. 📍 School Address, Map & Office Call", action: "V_ADDRESS_CONTACT", choice: 3 },
-      { text: "4. 👨‍🏫 Sir se Seedhi Baat (Pause AI)", action: "M_PAUSE_SIR", choice: 4 },
-      { text: "5. 🪪 Existing Parent Verify (Slip/Marks)", action: "V_VERIFY_PARENT", choice: 5 },
-    ]);
-    return { kind, title: title.slice(0, 245), selectableCount: 1, options };
-  }
-
-  if (kind === "PARENT_SUB_ACADEMICS") {
-    const title =
-      `📚 ${kidsShort || parentTitleTag}\n` +
-      `👇 Jo chahiye tick karein (Multi-Select — ek ya kai chunein):`;
-    const options = sanitizePollOptionsList([
-      { text: "📋 Aaj ki Attendance & Monthly Record", action: "P_ATTENDANCE" },
-      { text: "📚 Aaj ka Homework & Lectures", action: "P_HOMEWORK" },
-      { text: "🪪 Student ID Card (PDF)", action: "P_ID_CARD_PDF" },
-      { text: "📜 Bonafide / Study Certificate (PDF)", action: "P_BONAFIDE_PDF" },
-      { text: "⚡ Sabhi Detail + ID Card Ek Saath", action: "P_ALL_ACADEMICS" },
-      { text: "🔙 Main Menu (Wapas)", action: "OPEN_MAIN_MENU" },
-    ]);
-    return { kind, title: title.slice(0, 245), selectableCount: 0, options };
-  }
-
-  if (kind === "PARENT_SUB_FEES") {
-    const title =
-      `💳 ${kidsShort || parentTitleTag} — Fee & Receipts\n` +
-      `👇 Jo chahiye tick karein (Multi-Select):`;
-    const options = sanitizePollOptionsList([
-      { text: "💰 Live Baki Dues & Monthly Breakdown", action: "P_FEE_DETAILS" },
-      { text: "📄 Fee Demand / Dues Slip (PDF)", action: "P_FEE_DEMAND_PDF" },
-      { text: "🧾 Paid Fee / Admission Receipt (PDF)", action: "P_FEE_RECEIPT_PDF" },
-      { text: "📲 Online UPI ID & Discount Niyam", action: "P_UPI_INFO" },
-      { text: "⚡ Sabhi Fee Info + PDF Ek Saath", action: "P_ALL_FEES" },
-      { text: "🔙 Main Menu (Wapas)", action: "OPEN_MAIN_MENU" },
-    ]);
-    return { kind, title: title.slice(0, 245), selectableCount: 0, options };
-  }
-
-  if (kind === "PARENT_SUB_EXAMS_TRANSIT") {
-    const title =
-      `🏆 ${kidsShort || parentTitleTag} — Exam & Transport\n` +
-      `👇 Jo chahiye tick karein (Multi-Select):`;
-    const options = sanitizePollOptionsList([
-      { text: "🏆 Published Exam Marks & Result", action: "P_MARKS_TEXT" },
-      { text: "📄 Marksheet / Progress Report (PDF)", action: "P_MARKSHEET_PDF" },
-      { text: "🪪 Exam Admit Card (PDF) & Timetable", action: "P_ADMIT_CARD_PDF" },
-      { text: "🚌 School Bus / Van & Class Teacher", action: "P_TRANSPORT_TEACHER" },
-      { text: "🔙 Main Menu (Wapas)", action: "OPEN_MAIN_MENU" },
-    ]);
-    return { kind, title: title.slice(0, 245), selectableCount: 0, options };
-  }
-
-  if (kind === "VISITOR_SUB_ADMISSION_GROUP") {
-    const title =
-      `🎓 Naya Admission & Fee Chart (${info.schoolName})\n` +
-      `📌 Note: Admission ke samay 1 Month Advance Tuition Fee lagti hai.\n` +
-      `👇 Class Group par TAP karein:`;
-    const options = sanitizePollOptionsList([
-      { text: "🐣 Pre-Primary (Nursery, LKG, UKG)", action: "OPEN_CLASS_GROUP", group: "pre" },
-      { text: "📖 Primary Section (Class 1 se 5)", action: "OPEN_CLASS_GROUP", group: "primary" },
-      { text: "📘 Middle & High (Class 6 se 10)", action: "OPEN_CLASS_GROUP", group: "higher" },
-      { text: "📊 Sabhi Classes ka Full Fee Chart", action: "V_ALL_FEE_CHART" },
-      { text: "🌐 Online Admission Form & Rules", action: "V_ADMISSION_RULES" },
-      { text: "🔙 Main Menu (Wapas)", action: "OPEN_MAIN_MENU" },
-    ]);
-    return { kind, title: title.slice(0, 245), selectableCount: 1, options };
-  }
-
-  if (kind === "VISITOR_SUB_CLASS_LIST") {
-    const grp = String(extra?.group || "pre");
-    const rows = getActiveFeeChartRows();
-    const filtered = rows.filter((r) => classifyFeeRowGroup(r.className) === grp);
-    const chosenRows = (filtered.length > 0 ? filtered : rows).slice(0, 10);
-    const grpLabel =
-      grp === "pre"
-        ? "Pre-Primary Classes"
-        : grp === "primary"
-        ? "Primary Classes (1–5)"
-        : "Middle & High (6–10)";
-    const title = `📘 ${grpLabel} — Exact Fee dekhne ke liye Class par TAP karein:`;
-    const opts = chosenRows.map((r) => ({
-      text: `🎓 ${r.className} (Monthly ₹${Number(r.tuitionFee || 0).toLocaleString("en-IN")})`,
-      action: "V_SELECT_CLASS_FEE",
-      className: r.className,
-    }));
-    opts.push({ text: "🔙 Pichhla Menu (Class Groups)", action: "OPEN_VISITOR_ADMISSION_GROUPS" });
-    opts.push({ text: "🏠 Main Menu", action: "OPEN_MAIN_MENU" });
-    return { kind, title: title.slice(0, 245), selectableCount: 1, options: sanitizePollOptionsList(opts) };
-  }
-
-  if (kind === "VISITOR_VAN_YES_NO") {
-    const cls = String(extra?.className || "is class");
-    const title = `🚌 Kya aapko *${cls}* ke liye School Van / Bus suvidha chahiye?`;
-    const options = sanitizePollOptionsList([
-      { text: "✅ Haan, School Van Chahiye (Gaon Rate)", action: "V_VAN_YES" },
-      { text: "❌ Nahi, Van Nahi Chahiye (Final Fee)", action: "V_VAN_NO" },
-      { text: "🔙 Doosri Class Dekhein", action: "OPEN_VISITOR_ADMISSION_GROUPS" },
-      { text: "🏠 Main Menu", action: "OPEN_MAIN_MENU" },
-    ]);
-    return { kind, title: title.slice(0, 245), selectableCount: 1, options };
-  }
-
-  if (kind === "VISITOR_SUB_CAMPUS_BUS") {
-    const title =
-      `🚌 ${info.schoolName} — Bus, Timing & Notices\n` +
-      `👇 Jo dekhna hai tick karein (Multi-Select):`;
-    const options = sanitizePollOptionsList([
-      { text: "🚌 Bus / Van Routes & Gaon Rates", action: "V_BUS_ROUTES" },
-      { text: "📢 Notice Board & Holidays", action: "V_NOTICES" },
-      { text: "🏫 School Timing & Campus Link", action: "V_CAMPUS_INFO" },
-      { text: "📲 School+ App Link & Features", action: "V_APP_LINK" },
-      { text: "🔙 Main Menu (Wapas)", action: "OPEN_MAIN_MENU" },
-    ]);
-    return { kind, title: title.slice(0, 245), selectableCount: 0, options };
-  }
-
-  return buildPollMenuSpec({ kind: "MAIN_MENU", isRegisteredParent, parentMatch, extra });
-}
+// Classic 1-5 Text Menu Engine (Poll Menu Removed)
 
 async function sendSocketTextMessage({
   sock,
@@ -8308,7 +8055,7 @@ async function dispatchVerifiedParentPdfSlip({
   return { sent: false, noticeSent: false };
 }
 
-async function sendInteractivePollMenu({
+async function sendClassicMainMenu({
   sock,
   slotId,
   chatJid,
@@ -8317,861 +8064,32 @@ async function sendInteractivePollMenu({
   senderPhone10 = "",
   senderName = "",
   senderType = "VISITOR",
-  kind = "MAIN_MENU",
   isRegisteredParent = false,
   parentMatch = null,
-  extra = {},
   bannerPrefix = "",
   incomingTextForFollowup = "",
 }) {
-  const st = slotStates[slotId];
-  const fallbackTextMenu = () => buildMainMenuText(isRegisteredParent, parentMatch);
-
-  if (liveConfig.pollMenuEnabled !== true && kind === "MAIN_MENU") {
-    const txt = (bannerPrefix || "") + fallbackTextMenu();
-    await sendSocketTextMessage({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderPhone10,
-      senderName,
-      senderType,
-      text: txt,
-      incomingTextForFollowup,
-    });
-    return { mode: "TEXT", sentMsg: null };
-  }
-
-  const spec = buildPollMenuSpec({ kind, isRegisteredParent, parentMatch, extra });
-  if (!spec || !Array.isArray(spec.options) || spec.options.length < 2) {
-    if (kind === "MAIN_MENU") {
-      await sendSocketTextMessage({
-        sock,
-        slotId,
-        chatJid,
-        replyJid,
-        chatKey,
-        senderPhone10,
-        senderName,
-        senderType,
-        text: (bannerPrefix || "") + fallbackTextMenu(),
-        incomingTextForFollowup,
-      });
-    }
-    return { mode: "TEXT", sentMsg: null };
-  }
-
-  const mainBannerToAttach =
-    kind === "MAIN_MENU" && !extra?.skipMainBanner
-      ? buildMainMenuPollBannerText(isRegisteredParent, parentMatch)
-      : "";
-  const combinedBanner = [String(bannerPrefix || "").trim(), String(mainBannerToAttach || "").trim()]
-    .filter(Boolean)
-    .join("\n\n");
-
-  if (combinedBanner) {
-    try {
-      await sendSocketTextMessage({
-        sock,
-        slotId,
-        chatJid,
-        replyJid,
-        chatKey,
-        senderPhone10,
-        senderName,
-        senderType,
-        text: combinedBanner,
-      });
-      await new Promise((r) => setTimeout(r, 380));
-    } catch {}
-  }
-
-  const targetTargets = replyJid && replyJid !== chatJid ? [replyJid, chatJid] : [chatJid];
-  let sentMsg = null;
-  let sentToJid = "";
-  let sendErr = null;
-  for (const target of targetTargets) {
-    if (!target) continue;
-    try {
-      try {
-        await sock.sendPresenceUpdate("composing", target);
-      } catch {}
-      await new Promise((r) => setTimeout(r, 300));
-      try {
-        await sock.sendPresenceUpdate("paused", target);
-      } catch {}
-      sentMsg = await sock.sendMessage(target, {
-        poll: {
-          name: spec.title,
-          values: spec.options.map((o) => o.text),
-          selectableCount: spec.selectableCount,
-        },
-      });
-      if (sentMsg?.key?.id) {
-        sentToJid = target;
-        break;
-      }
-    } catch (err) {
-      sendErr = err;
-      console.warn(`[Slot ${slotId}] Poll send failed for ${target}:`, err?.message || err);
-    }
-  }
-
-  if (!sentMsg?.key?.id) {
-    console.warn(`[Slot ${slotId}] Poll menu fallback to text:`, sendErr?.message || "unknown");
-    recordDebugEvent(slotId, "POLL_MENU_FALLBACK_TEXT", {
-      kind: spec.kind,
-      error: String(sendErr?.message || "unknown").slice(0, 120),
-    });
-    if (kind === "MAIN_MENU") {
-      await sendSocketTextMessage({
-        sock,
-        slotId,
-        chatJid,
-        replyJid,
-        chatKey,
-        senderPhone10,
-        senderName,
-        senderType,
-        text: fallbackTextMenu(),
-        incomingTextForFollowup,
-      });
-    }
-    return { mode: "TEXT_FALLBACK", sentMsg: null };
-  }
-
-  botSentMessageIds.add(sentMsg.key.id);
-  setTimeout(() => botSentMessageIds.delete(sentMsg.key.id), 5 * 60 * 1000);
-  if (chatKey) {
-    chatMenuActiveAt.set(chatKey, Date.now());
-    lastBotReplyAt.set(chatKey, Date.now());
-  }
-  if (st) st.repliedCount += 1;
-
-  const secretBuf = extractPollMessageSecretBytes(sentMsg);
-  rememberSentPollMenu({
-    id: sentMsg.key.id,
+  const menuText = (bannerPrefix || "") + buildMainMenuText(isRegisteredParent, parentMatch);
+  const sentMsg = await sendSocketTextMessage({
+    sock,
     slotId,
-    chatKey,
     chatJid,
-    replyJid: replyJid || sentToJid,
-    sentToJid,
+    replyJid,
+    chatKey,
     senderPhone10,
     senderName,
-    kind: spec.kind,
-    title: spec.title,
-    selectableCount: spec.selectableCount,
-    optionsMeta: spec.options,
-    messageSecretB64: secretBuf ? secretBuf.toString("base64") : "",
-    pollMessagePayload: sentMsg.message || null,
-    lastSelectedByVoter: {},
-    lastVoterTs: {},
-    createdAt: Date.now(),
+    senderType,
+    text: menuText,
+    incomingTextForFollowup,
   });
-
-  if (chatKey && incomingTextForFollowup) {
-    recordInboundForSafe24hFollowup({
-      slotId,
-      chatKey,
-      chatJid: replyJid || chatJid,
-      phone10: senderPhone10,
-      senderName,
-      senderType,
-      incomingText: incomingTextForFollowup,
-    });
+  if (chatKey) {
+    chatMenuActiveAt.set(chatKey, Date.now());
   }
-  recordDebugEvent(slotId, "POLL_MENU_SENT", { kind: spec.kind, multi: spec.selectableCount === 0, senderType });
-  return { mode: "POLL", sentMsg };
-}
-
-function buildParentAcademicsSectionText(parentMatch, section = "attendance") {
-  const students = Array.isArray(parentMatch?.students) ? parentMatch.students : [];
-  if (students.length === 0) return "Student details abhi app se sync nahi hui hain.";
-  if (section === "attendance") {
-    return (
-      `📋 *Aaj ki Attendance & Monthly Record:*\n` +
-      students
-        .map((s) => {
-          const attDates =
-            Array.isArray(s.recentAttendanceDates) && s.recentAttendanceDates.length > 0
-              ? `\n  🗓️ Recent: ${s.recentAttendanceDates.slice(0, 5).join(" • ")}`
-              : "";
-          return (
-            `• *${s.name}* (${s.className}${s.rollNo ? `, Roll ${s.rollNo}` : ""})\n` +
-            `  Status: *${s.todayAttendance || "Mark nahi hui"}*` +
-            (s.monthlyAttendanceSummary ? `\n  📆 Monthly: ${s.monthlyAttendanceSummary}` : "") +
-            attDates
-          );
-        })
-        .join("\n\n") +
-      `\n\n_Menu ke liye *0* bhejein._`
-    );
-  }
-  return (
-    `📚 *Homework & Latest Lectures:*\n` +
-    students
-      .map((s) => {
-        const hwLines =
-          Array.isArray(s.homeworkList) && s.homeworkList.length > 0
-            ? s.homeworkList.map((h) => `    - ${h}`).join("\n")
-            : `    - ${s.latestHomework || "Aaj koi naya homework darj nahi hai"}`;
-        const lecList =
-          Array.isArray(s.recentLectures) && s.recentLectures.length > 0
-            ? `\n  📖 *Recent Lectures:*\n${s.recentLectures.slice(0, 3).map((l) => `    - ${l}`).join("\n")}`
-            : "";
-        return `• *${s.name}* (${s.className}):\n${hwLines}${lecList}`;
-      })
-      .join("\n\n") +
-    `\n\n_Menu ke liye *0* bhejein._`
-  );
-}
-
-function buildParentUpiPaymentInfoText(info, parentMatch) {
-  const students = Array.isArray(parentMatch?.students) ? parentMatch.students : [];
-  const upiId = String(syncedSchoolUpiInfo?.upiId || "").trim();
-  const payee = String(syncedSchoolUpiInfo?.payeeName || info.schoolName || "").trim();
-  const hasSib = students.some((s) => Boolean(s.isSiblingDiscountAccount));
-  const discountLine = hasSib
-    ? `⏳ *Bhai-Behan Chhoot Account:* 5 tarikh tak jama karne par discount lagu hota hai (5 tarikh ke baad 100% shulk).`
-    : `⚡ *5% Early Discount Offer:* Mahine ki 10 tarikh tak fee jama karne par 5% discount milta hai!`;
-  return (
-    `📲 *Online Fee Payment & Discount Niyam — ${info.schoolName}*\n\n` +
-    (upiId
-      ? `• *Official School UPI ID:* \`${upiId}\`${payee ? ` (${payee})` : ""}\n• _Payment karne ke baad **UPI Screenshot yahin WhatsApp par bhej dein** — approve hote hi Official Receipt PDF turant mil jayegi!_\n\n`
-      : `• Office Counter ya School+ App se online fee jama kar sakte hain.\n\n`) +
-    `${discountLine}\n` +
-    `🌐 *Portal:* ${info.portalUrl}\n📞 *Office:* ${info.contact}`
-  );
-}
-
-async function executePollOptionAction({ sock, slotId, pollMeta, optMeta, voterJid }) {
-  if (!pollMeta || !optMeta) return;
-  const chatKey = pollMeta.chatKey;
-  const chatJid = pollMeta.chatJid || voterJid;
-  const replyJid = pollMeta.replyJid || pollMeta.sentToJid || chatJid;
-  const senderPhone10 = pollMeta.senderPhone10 || extractRealPhone10FromJidOrPn(voterJid) || "";
-  const senderName = pollMeta.senderName || "";
-
-  const slotCfg = liveConfig.slots?.[slotId];
-  if (!liveConfig.enabled || (slotCfg && slotCfg.enabled === false)) return;
-  if (senderPhone10 && getIgnoreSet().has(senderPhone10)) return;
-
-  const pausedUntil = humanPausedUntil.get(chatKey) || 0;
-  if (Date.now() < pausedUntil) {
-    recordDebugEvent(slotId, "POLL_IGNORED_HUMAN_PAUSED", { action: optMeta.action });
-    return;
-  }
-
-  const resolvedCtx = resolveParentContext(chatKey, senderPhone10);
-  const parentMatch = resolvedCtx.parentMatch;
-  const isRegisteredParent = resolvedCtx.isRegisteredParent;
-  const isWhitelistedStaff = Boolean(
-    liveConfig.enableStaffAssistant !== false && senderPhone10 && getStaffSet().has(senderPhone10)
-  );
-  const senderType = isWhitelistedStaff ? "STAFF" : isRegisteredParent ? "PARENT" : "VISITOR";
-  const info = getSchoolInfoVars();
-  const action = String(optMeta.action || "");
-  const logLabel = `Poll: ${optMeta.text}`;
-
-  if (chatKey) chatMenuActiveAt.set(chatKey, Date.now());
-
-  const replyText = async (txt, qType = "POLL_MENU", needsFollowup = false) => {
-    if (!txt) return;
-    await sendSocketTextMessage({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderPhone10,
-      senderName: parentMatch?.parentName || senderName,
-      senderType,
-      text: txt,
-      incomingTextForFollowup: logLabel,
-    });
-    recordChatHistoryTurn(chatKey, logLabel, txt);
-    recordChatLog({
-      slotId,
-      phone: senderPhone10,
-      senderName: parentMatch?.parentName || senderName,
-      senderType,
-      queryType: qType,
-      incomingText: logLabel,
-      replyPreview: txt,
-      needsFollowup,
-    });
-  };
-
-  const openSubPoll = async (kind, extra = {}) => {
-    await sendInteractivePollMenu({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderPhone10,
-      senderName: parentMatch?.parentName || senderName,
-      senderType,
-      kind,
-      isRegisteredParent,
-      parentMatch,
-      extra,
-      incomingTextForFollowup: logLabel,
-    });
-    recordChatLog({
-      slotId,
-      phone: senderPhone10,
-      senderName: parentMatch?.parentName || senderName,
-      senderType,
-      queryType: `POLL_${kind}`,
-      incomingText: logLabel,
-      replyPreview: `Opened ${kind}`,
-    });
-  };
-
-  // Navigation to Level 1 / Level 2 Polls
-  if (action === "OPEN_MAIN_MENU") {
-    awaitingFeeClassMap.delete(chatKey);
-    awaitingVanInquiryMap.delete(chatKey);
-    await openSubPoll("MAIN_MENU", { skipMainBanner: true });
-    return;
-  }
-  if (action === "OPEN_SUB_ACADEMICS") {
-    if (!isRegisteredParent || !parentMatch) {
-      await replyText(handleMenuOptionReply({ chatKey, choice: 5, isRegisteredParent: false, parentMatch: null }), "VERIFY_PROMPT");
-      return;
-    }
-    await openSubPoll("PARENT_SUB_ACADEMICS");
-    return;
-  }
-  if (action === "OPEN_SUB_FEES") {
-    if (!isRegisteredParent || !parentMatch) {
-      await replyText(handleMenuOptionReply({ chatKey, choice: 5, isRegisteredParent: false, parentMatch: null }), "VERIFY_PROMPT");
-      return;
-    }
-    await openSubPoll("PARENT_SUB_FEES");
-    return;
-  }
-  if (action === "OPEN_SUB_EXAMS_TRANSIT") {
-    if (!isRegisteredParent || !parentMatch) {
-      await replyText(handleMenuOptionReply({ chatKey, choice: 5, isRegisteredParent: false, parentMatch: null }), "VERIFY_PROMPT");
-      return;
-    }
-    await openSubPoll("PARENT_SUB_EXAMS_TRANSIT");
-    return;
-  }
-  if (action === "OPEN_VISITOR_ADMISSION_GROUPS") {
-    awaitingFeeClassMap.set(chatKey, { at: Date.now() });
-    await openSubPoll("VISITOR_SUB_ADMISSION_GROUP");
-    return;
-  }
-  if (action === "OPEN_VISITOR_CAMPUS_BUS") {
-    await openSubPoll("VISITOR_SUB_CAMPUS_BUS");
-    return;
-  }
-  if (action === "OPEN_CLASS_GROUP") {
-    awaitingFeeClassMap.set(chatKey, { at: Date.now() });
-    await openSubPoll("VISITOR_SUB_CLASS_LIST", { group: optMeta.group || "pre" });
-    return;
-  }
-
-  // Common Main Menu Leaf Actions
-  if (action === "M_NOTICES" || action === "V_NOTICES") {
-    await replyText(`${buildNoticesBlock()}\n\n_Main Menu ke liye *0* bhejein._`, "NOTICE");
-    return;
-  }
-  if (action === "M_PAUSE_SIR") {
-    const pauseReply = handleMenuOptionReply({
-      chatKey,
-      choice: isRegisteredParent ? 5 : 4,
-      isRegisteredParent,
-      parentMatch,
-    });
-    await replyText(pauseReply, "PAUSED", true);
-    return;
-  }
-  if (action === "V_ADDRESS_CONTACT") {
-    await replyText(formatAddressContactReply(), "CONTACT");
-    return;
-  }
-  if (action === "V_VERIFY_PARENT") {
-    await replyText(handleMenuOptionReply({ chatKey, choice: 5, isRegisteredParent: false, parentMatch: null }), "VERIFY_PROMPT");
-    return;
-  }
-
-  // Registered Parent Level-2 Multi-Select Feature Actions
-  if (action === "P_ATTENDANCE" && isRegisteredParent && parentMatch) {
-    await replyText(buildParentAcademicsSectionText(parentMatch, "attendance"), "ATTENDANCE");
-    return;
-  }
-  if (action === "P_HOMEWORK" && isRegisteredParent && parentMatch) {
-    await replyText(buildParentAcademicsSectionText(parentMatch, "homework"), "HOMEWORK");
-    return;
-  }
-  if (action === "P_ID_CARD_PDF" && isRegisteredParent && parentMatch) {
-    const res = await dispatchVerifiedParentPdfSlip({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderName,
-      isWhitelistedStaff,
-      activeParent: parentMatch,
-      activePhone10: senderPhone10,
-      incomingText: logLabel,
-      options: { preferReceiptType: "id_card" },
-    });
-    if (!res?.sent && !res?.noticeSent) {
-      await replyText("Student ID Card PDF abhi tayyar nahi ho paya — kripya office se sampark karein.");
-    }
-    return;
-  }
-  if (action === "P_BONAFIDE_PDF" && isRegisteredParent && parentMatch) {
-    const res = await dispatchVerifiedParentPdfSlip({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderName,
-      isWhitelistedStaff,
-      activeParent: parentMatch,
-      activePhone10: senderPhone10,
-      incomingText: logLabel,
-      options: { preferReceiptType: "bonafide" },
-    });
-    if (!res?.sent && !res?.noticeSent) {
-      await replyText("Bonafide Certificate PDF abhi uplabdh nahi ho paya — kripya office se sampark karein.");
-    }
-    return;
-  }
-  if (action === "P_ALL_ACADEMICS" && isRegisteredParent && parentMatch) {
-    const fullAcad = handleMenuOptionReply({ chatKey, choice: 1, isRegisteredParent: true, parentMatch });
-    await replyText(fullAcad, "ACADEMICS_ALL");
-    try {
-      await new Promise((r) => setTimeout(r, 700));
-      await dispatchVerifiedParentPdfSlip({
-        sock,
-        slotId,
-        chatJid,
-        replyJid,
-        chatKey,
-        senderName,
-        isWhitelistedStaff,
-        activeParent: parentMatch,
-        activePhone10: senderPhone10,
-        incomingText: logLabel,
-        options: { preferReceiptType: "id_card" },
-      });
-    } catch {}
-    return;
-  }
-  if (action === "P_FEE_DETAILS" && isRegisteredParent && parentMatch) {
-    const feeTxt = handleMenuOptionReply({ chatKey, choice: 2, isRegisteredParent: true, parentMatch });
-    await replyText(feeTxt, "FEE_DETAILS");
-    return;
-  }
-  if (action === "P_FEE_DEMAND_PDF" && isRegisteredParent && parentMatch) {
-    const res = await dispatchVerifiedParentPdfSlip({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderName,
-      isWhitelistedStaff,
-      activeParent: parentMatch,
-      activePhone10: senderPhone10,
-      incomingText: logLabel,
-      options: { preferReceiptType: "demand_slip" },
-    });
-    if (!res?.sent && !res?.noticeSent) {
-      await replyText("Fee Slip PDF abhi generate nahi ho paya — kripya office me sampark karein.");
-    }
-    return;
-  }
-  if (action === "P_FEE_RECEIPT_PDF" && isRegisteredParent && parentMatch) {
-    const hasPaid = (parentMatch.students || []).some(
-      (k) =>
-        (k?.latestPaidReceipt && (k.latestPaidReceipt.amount > 0 || k.latestPaidReceipt.receiptNo)) ||
-        (k?.latestAdmissionReceipt && (k.latestAdmissionReceipt.amount > 0 || k.latestAdmissionReceipt.receiptNo))
-    );
-    if (!hasPaid) {
-      await replyText("ℹ️ Abhi tak koi Paid Fee / Admission Receipt record me darj nahi hai. Payment ke baad official receipt PDF turant mil jayegi.");
-      return;
-    }
-    await dispatchVerifiedParentPdfSlip({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderName,
-      isWhitelistedStaff,
-      activeParent: parentMatch,
-      activePhone10: senderPhone10,
-      incomingText: logLabel,
-      options: { preferReceiptType: "receipt" },
-    });
-    return;
-  }
-  if (action === "P_UPI_INFO" && isRegisteredParent && parentMatch) {
-    await replyText(buildParentUpiPaymentInfoText(info, parentMatch), "UPI_INFO");
-    return;
-  }
-  if (action === "P_ALL_FEES" && isRegisteredParent && parentMatch) {
-    const feeTxt = handleMenuOptionReply({ chatKey, choice: 2, isRegisteredParent: true, parentMatch });
-    await replyText(`${feeTxt}\n\n${buildParentUpiPaymentInfoText(info, parentMatch)}`, "FEES_ALL");
-    try {
-      await new Promise((r) => setTimeout(r, 700));
-      await dispatchVerifiedParentPdfSlip({
-        sock,
-        slotId,
-        chatJid,
-        replyJid,
-        chatKey,
-        senderName,
-        isWhitelistedStaff,
-        activeParent: parentMatch,
-        activePhone10: senderPhone10,
-        incomingText: logLabel,
-        options: { preferReceiptType: "demand_slip" },
-      });
-    } catch {}
-    return;
-  }
-  if ((action === "P_MARKS_TEXT" || action === "P_TRANSPORT_TEACHER") && isRegisteredParent && parentMatch) {
-    const resTxt = handleMenuOptionReply({ chatKey, choice: 4, isRegisteredParent: true, parentMatch });
-    await replyText(resTxt, action);
-    return;
-  }
-  if (action === "P_MARKSHEET_PDF" && isRegisteredParent && parentMatch) {
-    await dispatchVerifiedParentPdfSlip({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderName,
-      isWhitelistedStaff,
-      activeParent: parentMatch,
-      activePhone10: senderPhone10,
-      incomingText: logLabel,
-      options: { preferReceiptType: "marksheet" },
-    });
-    return;
-  }
-  if (action === "P_ADMIT_CARD_PDF" && isRegisteredParent && parentMatch) {
-    await dispatchVerifiedParentPdfSlip({
-      sock,
-      slotId,
-      chatJid,
-      replyJid,
-      chatKey,
-      senderName,
-      isWhitelistedStaff,
-      activeParent: parentMatch,
-      activePhone10: senderPhone10,
-      incomingText: logLabel,
-      options: { preferReceiptType: "admit_card" },
-    });
-    return;
-  }
-
-  // Visitor Level-2 & Level-3 Actions
-  if (action === "V_SELECT_CLASS_FEE") {
-    const row = matchFeeChartRow(optMeta.className || optMeta.text || "", true);
-    if (row) {
-      awaitingFeeClassMap.set(chatKey, { at: Date.now() });
-      awaitingVanInquiryMap.set(chatKey, { at: Date.now(), step: "ASK_YES_NO", classRow: row });
-      const est = formatSingleClassAdmissionEstimate(row, info);
-      await replyText(est, "POLL_CLASS_FEE");
-      await new Promise((r) => setTimeout(r, 700));
-      await openSubPoll("VISITOR_VAN_YES_NO", { className: row.className });
-    } else {
-      await replyText(buildAskFeeClassPrompt(info), "FEE_CLASS_PROMPT");
-    }
-    return;
-  }
-  if (action === "V_ALL_FEE_CHART") {
-    const links = buildWebsiteLinks(info);
-    await replyText(
-      `📊 *${info.schoolName} — Sabhi Classes ka Fee Chart*\n\n${buildFeeChartLines()}\n\n` +
-        `📌 *Zaroori Niyam:* Admission ke samay **1 Month ki Advance Monthly Tuition Fee** bhi saath me lagti hai (aur Van lene par 1st Month Advance Van Fee).\n` +
-        `🌐 *Fee Calculator:* ${links.fees}\n_Main Menu ke liye *0* bhejein._`,
-      "ALL_FEE_CHART"
-    );
-    return;
-  }
-  if (action === "V_ADMISSION_RULES") {
-    const links = buildWebsiteLinks(info);
-    await replyText(
-      `🎓 *Naya Admission & Documents — ${info.schoolName}*\n` +
-        `• *Classes:* Nursery, LKG, UKG aur Class 1 se 10 (CBSE Pattern)\n` +
-        `• *Admission Fee Rule:* Admission ke samay **1 Month Advance Monthly Tuition Fee** bhi saath me jama hogi (Van lene par 1st Month Advance Van Fee).\n` +
-        `• *Zaroori Documents:* Birth Certificate / Aadhar Copy, 2 Passport Photos, Pichhli Class ki Marksheet/TC (Class 1+ ke liye).\n` +
-        `• 🌐 *Online Admission Form:* ${links.admission}\n` +
-        `• 📞 *Office:* ${info.contact} | _Menu: *0*_`,
-      "ADMISSION_RULES"
-    );
-    return;
-  }
-  if (action === "V_VAN_YES" || action === "V_VAN_NO") {
-    const curState = awaitingVanInquiryMap.get(chatKey) || { at: Date.now(), step: "ASK_YES_NO", classRow: null };
-    const outcome = handleActiveVanInquiryReply({
-      chatKey,
-      state: curState,
-      incomingText: action === "V_VAN_YES" ? "haan" : "nahi",
-      info,
-    });
-    if (outcome?.handled && outcome.reply) {
-      await replyText(outcome.reply, outcome.queryTag || "VAN_INQUIRY", Boolean(outcome.needsFollowup));
-    }
-    return;
-  }
-  if (action === "V_BUS_ROUTES") {
-    await replyText(formatBusRoutesReply(""), "BUS_ROUTES");
-    return;
-  }
-  if (action === "V_CAMPUS_INFO") {
-    const links = buildWebsiteLinks(info);
-    await replyText(
-      `🏫 *${info.schoolName} — School Timing & Campus*\n` +
-        `• *Classes:* Nursery, LKG, UKG aur Class 1 se 10 tak (CBSE Pattern)\n` +
-        `• *Address:* ${info.address}\n` +
-        `• *Office Contact:* ${info.contact}\n` +
-        `• 🏫 *Campus & Teachers:* ${links.campus}\n` +
-        `• 🌐 *Full Website:* ${links.home}\n` +
-        `_Main Menu ke liye *0* bhejein._`,
-      "CAMPUS_INFO"
-    );
-    return;
-  }
-  if (action === "V_APP_LINK") {
-    await replyText(formatAppLinkReply(), "APP_LINK");
-  }
-}
-
-async function processDecryptedPollSelection({ sock, slotId, pollMeta, selectedHashes, voterJid, senderTsMs = 0, voteMsgId = "" }) {
-  if (!pollMeta || !Array.isArray(pollMeta.optionsMeta)) return false;
-  if (voteMsgId) {
-    if (processedPollVoteIds.has(voteMsgId)) return true;
-    processedPollVoteIds.add(voteMsgId);
-    setTimeout(() => processedPollVoteIds.delete(voteMsgId), 10 * 60 * 1000);
-  }
-
-  const voterKey = String(voterJid || pollMeta.chatJid || "voter").replace(/:\d+@/i, "@");
-  const prevTs = Number(pollMeta.lastVoterTs?.[voterKey] || 0);
-  if (senderTsMs > 0 && prevTs > 0 && senderTsMs < prevTs) {
-    return true;
-  }
-  if (!pollMeta.lastSelectedByVoter) pollMeta.lastSelectedByVoter = {};
-  if (!pollMeta.lastVoterTs) pollMeta.lastVoterTs = {};
-
-  const prevSet = new Set(Array.isArray(pollMeta.lastSelectedByVoter[voterKey]) ? pollMeta.lastSelectedByVoter[voterKey] : []);
-  const currHexes = (Array.isArray(selectedHashes) ? selectedHashes : [])
-    .map((h) => {
-      if (!h) return "";
-      if (typeof h === "string") {
-        return /^[0-9a-f]{64}$/i.test(h) ? h.toLowerCase() : Buffer.from(h, "base64").toString("hex");
-      }
-      try {
-        return Buffer.from(h).toString("hex");
-      } catch {
-        return "";
-      }
-    })
-    .filter(Boolean);
-
-  pollMeta.lastSelectedByVoter[voterKey] = currHexes;
-  if (senderTsMs > 0) pollMeta.lastVoterTs[voterKey] = senderTsMs;
-  scheduleChatStatePersist();
-
-  const newlyAddedHexes = currHexes.filter((h) => !prevSet.has(h));
-  if (newlyAddedHexes.length === 0) {
-    return true;
-  }
-
-  for (const hex of newlyAddedHexes) {
-    const matchedOpt = pollMeta.optionsMeta.find((o) => o.hashHex === hex);
-    if (!matchedOpt) continue;
-    try {
-      await executePollOptionAction({ sock, slotId, pollMeta, optMeta: matchedOpt, voterJid });
-    } catch (err) {
-      console.warn(`[Slot ${slotId}] Poll action error (${matchedOpt.action}):`, err?.message || err);
-    }
-  }
-  return true;
-}
-
-async function tryManualDecryptPollVote({ sock, pollEncVote, pollMeta, pollMsgId, voterCandidates = [] }) {
-  try {
-    const { decryptPollVote, jidNormalizedUser } = await getBaileys();
-    if (typeof decryptPollVote !== "function" || !pollMeta?.messageSecretB64 || !pollEncVote) return null;
-    const pollEncKey = Buffer.from(pollMeta.messageSecretB64, "base64");
-    const norm = (j) => {
-      if (!j) return "";
-      try {
-        return typeof jidNormalizedUser === "function" ? jidNormalizedUser(j) : String(j).replace(/:\d+@/i, "@");
-      } catch {
-        return String(j).replace(/:\d+@/i, "@");
-      }
-    };
-    const creatorCands = Array.from(
-      new Set([norm(sock?.user?.lid), norm(sock?.user?.id)].filter(Boolean))
-    );
-    const vCands = Array.from(
-      new Set(
-        [
-          ...voterCandidates.map(norm),
-          norm(pollMeta.replyJid),
-          norm(pollMeta.chatJid),
-          pollMeta.senderPhone10 ? `91${pollMeta.senderPhone10}@s.whatsapp.net` : "",
-        ].filter(Boolean)
-      )
-    );
-    for (const creatorJid of creatorCands) {
-      for (const vJid of vCands) {
-        try {
-          const dec = await decryptPollVote(pollEncVote, {
-            pollEncKey,
-            pollCreatorJid: creatorJid,
-            pollMsgId,
-            voterJid: vJid,
-          });
-          if (dec && Array.isArray(dec.selectedOptions)) {
-            return { selectedOptions: dec.selectedOptions, matchedVoterJid: vJid };
-          }
-        } catch {}
-      }
-    }
-  } catch {}
-  return null;
-}
-
-async function handleIncomingBaileysPollUpdates(slotId, sock, updates) {
-  if (!Array.isArray(updates) || updates.length === 0) return;
-  const st = slotStates[slotId];
-  const ownPhone10 = normalizePhone10(st?.connectedPhone || "");
-
-  for (const upd of updates) {
-    try {
-      const pollId = upd?.key?.id;
-      const pollUpdates = upd?.update?.pollUpdates;
-      if (!pollId || !Array.isArray(pollUpdates) || pollUpdates.length === 0) continue;
-
-      const pollMeta = sentPollMenuStore.get(pollId);
-      if (!pollMeta) continue;
-
-      const sorted = [...pollUpdates].sort(
-        (a, b) => Number(a?.senderTimestampMs || 0) - Number(b?.senderTimestampMs || 0)
-      );
-      for (const pUpd of sorted) {
-        const voteMsgId = pUpd?.pollUpdateMessageKey?.id || "";
-        if (voteMsgId && processedPollVoteIds.has(voteMsgId)) continue;
-
-        const voterFromMe = Boolean(pUpd?.pollUpdateMessageKey?.fromMe);
-        const chatPhone10 = pollMeta.senderPhone10 || extractRealPhone10FromJidOrPn(pollMeta.chatJid);
-        const isOwnChat = Boolean(ownPhone10 && chatPhone10 && ownPhone10 === chatPhone10);
-        if (voterFromMe && !isOwnChat) {
-          if (voteMsgId) processedPollVoteIds.add(voteMsgId);
-          continue;
-        }
-
-        let selectedOpts = pUpd?.vote?.selectedOptions || null;
-        if (!Array.isArray(selectedOpts) && pUpd?.vote?.encPayload && pUpd?.vote?.encIv) {
-          const dec = await tryManualDecryptPollVote({
-            sock,
-            pollEncVote: pUpd.vote,
-            pollMeta,
-            pollMsgId: pollId,
-            voterCandidates: [
-              pUpd?.pollUpdateMessageKey?.participantAlt,
-              pUpd?.pollUpdateMessageKey?.participant,
-              pUpd?.pollUpdateMessageKey?.remoteJidAlt,
-              pUpd?.pollUpdateMessageKey?.remoteJid,
-              upd?.key?.remoteJid,
-            ],
-          });
-          if (dec?.selectedOptions) selectedOpts = dec.selectedOptions;
-        }
-        if (!Array.isArray(selectedOpts)) continue;
-
-        const voterJid =
-          pUpd?.pollUpdateMessageKey?.remoteJidAlt ||
-          pUpd?.pollUpdateMessageKey?.remoteJid ||
-          upd?.key?.remoteJid ||
-          pollMeta.chatJid;
-        await processDecryptedPollSelection({
-          sock,
-          slotId,
-          pollMeta,
-          selectedHashes: selectedOpts,
-          voterJid,
-          senderTsMs: Number(pUpd?.senderTimestampMs || 0),
-          voteMsgId,
-        });
-      }
-    } catch (err) {
-      console.warn(`[Slot ${slotId}] Poll update handler warning:`, err?.message || err);
-    }
-  }
-}
-
-async function handleRawPollUpdateMessageFromUpsert(slotId, sock, msg) {
-  const pollUpd = msg?.message?.pollUpdateMessage;
-  if (!pollUpd) return false;
-  const voteMsgId = msg?.key?.id || "";
-  const pollId = pollUpd?.pollCreationMessageKey?.id || "";
-  if (!pollId) return true;
-
-  // Yield briefly so Baileys' primary messages.update decrypted event runs first if available
-  await new Promise((r) => setTimeout(r, 250));
-  if (voteMsgId && processedPollVoteIds.has(voteMsgId)) return true;
-
-  const pollMeta = sentPollMenuStore.get(pollId);
-  if (!pollMeta) return true;
-
-  const st = slotStates[slotId];
-  const ownPhone10 = normalizePhone10(st?.connectedPhone || "");
-  const chatPhone10 = pollMeta.senderPhone10 || extractRealPhone10FromJidOrPn(msg?.key?.remoteJid);
-  const isOwnChat = Boolean(ownPhone10 && chatPhone10 && ownPhone10 === chatPhone10);
-  if (msg?.key?.fromMe && !isOwnChat) {
-    if (voteMsgId) processedPollVoteIds.add(voteMsgId);
-    return true;
-  }
-
-  if (pollUpd.vote?.encPayload && pollUpd.vote?.encIv) {
-    const dec = await tryManualDecryptPollVote({
-      sock,
-      pollEncVote: pollUpd.vote,
-      pollMeta,
-      pollMsgId: pollId,
-      voterCandidates: [
-        msg?.key?.remoteJidAlt,
-        msg?.key?.remoteJid,
-        msg?.key?.participantAlt,
-        msg?.key?.participant,
-      ],
-    });
-    if (dec?.selectedOptions) {
-      const rawUpdTs = Number(pollUpd.senderTimestampMs || msg?.messageTimestamp || 0);
-      const normUpdTsMs = rawUpdTs > 0 && rawUpdTs < 1e12 ? rawUpdTs * 1000 : rawUpdTs;
-      await processDecryptedPollSelection({
-        sock,
-        slotId,
-        pollMeta,
-        selectedHashes: dec.selectedOptions,
-        voterJid: dec.matchedVoterJid || msg?.key?.remoteJid || pollMeta.chatJid,
-        senderTsMs: normUpdTsMs,
-        voteMsgId,
-      });
-    }
-  }
-  return true;
+  recordDebugEvent(slotId, "CLASSIC_MENU_SENT", {
+    isRegisteredParent: Boolean(isRegisteredParent),
+    senderType,
+  });
+  return { mode: "TEXT", sentMsg };
 }
 
 // ── SIR LIVE STATUS & DAILY ROUTINE CHART HELPERS ─────────────────────────────
@@ -9414,10 +8332,10 @@ async function refreshSchoolConfigFromSupabase() {
         enabled: d.enabled !== false,
         replyMode: d.replyMode === "ALL_INCOMING" ? "ALL_INCOMING" : "SMART_PERSONAL_SAFE",
         autoMenuOnHi: d.autoMenuOnHi !== false,
-        pollMenuEnabled: d.pollMenuEnabled === true,
+        menuStyle: "CLASSIC_TEXT",
         voiceNoteEnabled: d.voiceNoteEnabled !== false,
         leadCaptureEnabled: d.leadCaptureEnabled !== false,
-        enableStaffAssistant: d.enableStaffAssistant === true,
+        enableStaffAssistant: false,
         enableAiActions: d.enableAiActions !== false,
         autoFollowup24hEnabled: d.autoFollowup24hEnabled !== false,
         aiSignatureEnabled: d.aiSignatureEnabled !== false,
@@ -9590,6 +8508,9 @@ async function refreshSchoolConfigFromSupabase() {
       if (Array.isArray(dir.teachers)) {
         syncedTeachers = dir.teachers;
       }
+      if (Array.isArray(dir.staffIgnorePhones)) {
+        syncedStaffIgnorePhones = dir.staffIgnorePhones.map(normalizePhone10).filter((p) => p.length === 10);
+      }
       if (Array.isArray(dir.timetables)) {
         syncedTimetables = dir.timetables;
       }
@@ -9658,15 +8579,6 @@ async function refreshSchoolConfigFromSupabase() {
         if (n > 0 && now - n < 60 * 24 * 60 * 60 * 1000 && !welcomePdfV2SentAt.has(k)) {
           welcomePdfV2SentAt.set(k, n);
         }
-      }
-      const savedPolls = Array.isArray(stateRes.data.data.sentPollMenus) ? stateRes.data.data.sentPollMenus : [];
-      for (const p of savedPolls) {
-        if (!p?.id || !p?.messageSecretB64 || sentPollMenuStore.has(p.id)) continue;
-        if (now - Number(p.createdAt || 0) >= 48 * 60 * 60 * 1000) continue;
-        sentPollMenuStore.set(p.id, {
-          ...p,
-          pollMessagePayload: buildRestoredPollMessagePayload(p) || null,
-        });
       }
     } else if (!chatStateLoadedFromCloud && stateRes) {
       chatStateLoadedFromCloud = true;
@@ -9830,7 +8742,7 @@ function buildSchoolContextBlock(senderPhone10, chatKey = "") {
     if (openingInfo.note) opParts.push(`Note: ${openingInfo.note}`);
     dynamicContext += `\n[SCHOOL OPENING DATE & CLASSES START]: ${opParts.join(" | ")}. (Agar koi pooche ki school kab khulega, opening kab hai, ya padhai/classes kab start hongi — to bilkul yahi active dates batayein.${!openingInfo.formatted ? " Note: School Opening Date abhi active/final nahi ki gayi hai — uska koi date mat batayein." : ""}${!openingInfo.formattedClassesDate ? " Note: Padhai / Classes Start Date abhi active/final nahi ki gayi hai — uska koi date mat batayein." : ""})\n`;
   } else {
-    dynamicContext += `\n[SCHOOL OPENING DATE & CLASSES START — NOT FINALIZED YET]: School Opening Date aur Regular Classes (Padhai) Start Date abhi FINAL / ACTIVE NAHI ki gayi hai. Agar koi pooche ki school kab khulega, opening kab hai, ya padhai/classes kab start hongi — to bilkul koi bhi tarikh ya mahina (jaise January, February, March, April, etc.) mat batayein. Sirf vinamrata se kahein ki School Opening Date aur Regular Classes Start Date abhi final nahi hui hai aur tay hote hi official suchna di jayegi.\n`;
+    dynamicContext += `\n[SCHOOL OPENING DATE & CLASSES START — STRICTLY LOCKED]: School Opening Date aur Regular Classes Start Date abhi FINAL / ACTIVE NAHI ki gayi hai. Kisi bhi jawab me KABHI "विद्यालय खुलने की तिथि", "Opening Date", "Classes Start Date", ya koi bhi school khulne ki tarikh/mahina mat likho.\n`;
   }
   if (liveConfig.liveNotice) {
     dynamicContext += `\n[LIVE SCHOOL NOTICE]: ${liveConfig.liveNotice}\n`;
@@ -10623,11 +9535,11 @@ function buildSmartLocalKeywordFallback(senderPhone10, incomingText, chatKeyOver
     return formatBusRoutesQueryReply(incomingText, ck);
   }
 
-  if (/(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|school\s*kab\s*chalu)/i.test(lower)) {
+  if (isOpeningOrClassesStartQuestion(lower)) {
     return formatSchoolOpeningReply();
   }
 
-  if (/(notice|chhutti|chutti|holiday|band|khulega)/i.test(lower)) {
+  if (/(notice|chhutti|chutti|holiday|band)/i.test(lower)) {
     return formatHolidaysAndNoticesReply();
   }
 
@@ -10963,7 +9875,7 @@ ${englishGreetingRule}
   ${greetWord}! 🙏
   • आज राहुल स्कूल में उपस्थित (Present) है।
   • बकाया फीस (Pending Fee): ₹500 (10 तारीख तक जमा करने पर 5% छूट / 5% Early Bird Discount).
-  • स्कूल सुबह 7:30 बजे खुलेगा (School opens at 7:30 AM).
+  • नगरा स्टॉप के लिए मासिक बस शुल्क ₹400 है (Monthly bus fee is ₹400).
 - Agar [[ACTION_JSON:...]] tag lagana ho, to wo bilkul aakhir me bina kisi Hindi/English badlav ke as-it-is JSON me likho. Agar __IGNORE_PERSONAL__ bolna ho to sirf __IGNORE_PERSONAL__ likho.\n`;
   }
   if (mode === "BILINGUAL_PAIRED") {
@@ -10980,13 +9892,13 @@ ${englishGreetingRule}
   ${greetWord}! 🙏
   • Rahul is present in school today.
   • Pending fee is ₹500 (5% discount if paid before the 10th).
-  • School will open at 7:30 AM.
+  • Monthly bus fee for Nagra stop is ₹400.
 
   ───────────────
   🇮🇳 *हिंदी (Hindi):*
   • राहुल आज विद्यालय में उपस्थित है।
   • बकाया शुल्क ₹500 है (10 तारीख से पहले जमा करने पर 5% की छूट मिलेगी)।
-  • विद्यालय सुबह 7:30 बजे खुलेगा।
+  • नगरा स्टॉप के लिए मासिक बस शुल्क ₹400 है।
 - Agar [[ACTION_JSON:...]] tag lagana ho, to wo bilkul aakhir me bina kisi Hindi/English badlav ke as-it-is JSON me likho. Agar __IGNORE_PERSONAL__ bolna ho to sirf __IGNORE_PERSONAL__ likho.\n`;
   }
   if (mode === "HINDI_ONLY") {
@@ -11165,7 +10077,21 @@ async function generateSmartSchoolReply({ slotId, chatKey, senderPhone10, sender
       }
     }
 
-    const finalReply = cleanReply || (requestPdfSlip ? "" : fallbackReply);
+    let finalReply = cleanReply || (requestPdfSlip ? "" : fallbackReply);
+    if (!isOpeningScheduleFinalized()) {
+      if (looksLikeOpeningDateReply(finalReply)) {
+        finalReply = formatSchoolOpeningReply();
+        queryTag = "OPENING_FIXED_NOTICE";
+      } else if (
+        isOpeningOrClassesStartQuestion(incomingText) &&
+        !/(?:not\s*(?:been\s*)?(?:final|decided|confirm)|final\s*nahi|tay\s*nahi|तय\s*(?:\(फाइनल\)\s*)?नहीं|फाइनल\s*नहीं|jald\s*suchna|जल्द\s*सूचना)/i.test(
+          finalReply
+        )
+      ) {
+        finalReply = finalReply ? `${finalReply}\n\n${buildShortOpeningStatusLine()}` : formatSchoolOpeningReply();
+        queryTag = queryTag || "OPENING_FIXED_NOTICE";
+      }
+    }
     const nowAt = Date.now();
     const updatedHistory = [
       ...history,
@@ -11396,7 +10322,8 @@ REPLY: <${replyRuleText}>`;
             } catch {}
 
             const monthKey = matchedStudent.feeMonth || getIstDateStr(0).slice(0, 7);
-            const monthLabel = new Date(`${monthKey}-01T00:00:00`).toLocaleDateString("en-IN", {
+            const monthLabel = new Date(`${monthKey}-01T12:00:00+05:30`).toLocaleDateString("en-IN", {
+              timeZone: "Asia/Kolkata",
               month: "short",
               year: "numeric",
             });
@@ -11549,6 +10476,10 @@ REPLY: <${replyRuleText}>`;
       }
     }
 
+    if (!isOpeningScheduleFinalized() && (isOpeningOrClassesStartQuestion(caption) || looksLikeOpeningDateReply(reply))) {
+      reply = formatSchoolOpeningReply();
+    }
+
     if (reply && !autoSendFeePdf) {
       recordChatHistoryTurn(chatKey, `[Photo]: ${summary}`, reply);
     }
@@ -11632,7 +10563,10 @@ REPLY: <${
       isRegisteredParent,
     });
 
-    const reply = cleanReply || rawReply;
+    let reply = cleanReply || rawReply;
+    if (!isOpeningScheduleFinalized() && (isOpeningOrClassesStartQuestion(transcript) || looksLikeOpeningDateReply(reply))) {
+      reply = formatSchoolOpeningReply();
+    }
     recordChatHistoryTurn(chatKey, `[Voice]: ${transcript}`, reply);
 
     return { transcript, reply, needsFollowup: actionExecuted };
@@ -11675,7 +10609,7 @@ async function sendMissedCallWarmReply({
     recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "self_call", phone: cleanPhone10 || cleanLidJid });
     return { sent: false, reason: "self_call" };
   }
-  if (cleanPhone10 && (getIgnoreSet().has(cleanPhone10) || getStaffSet().has(cleanPhone10) || getAllBotSlotPhonesSet().has(cleanPhone10))) {
+  if (cleanPhone10 && (getIgnoreSet().has(cleanPhone10) || getAllStaffAndSlotPhonesSet().has(cleanPhone10))) {
     recordDebugEvent(slotId, "MISSED_CALL_SKIPPED", { source, reason: "ignored_or_staff", phone: cleanPhone10 });
     return { sent: false, reason: "ignored_or_staff" };
   }
@@ -11829,28 +10763,6 @@ async function sendMissedCallWarmReply({
       targetJid,
       source,
     });
-    if (liveConfig.pollMenuEnabled === true && liveConfig.autoMenuOnHi !== false) {
-      try {
-        await new Promise((r) => setTimeout(r, 600));
-        await sendInteractivePollMenu({
-          sock,
-          slotId,
-          chatJid: targetJid,
-          replyJid: targetJid,
-          chatKey,
-          senderPhone10: cleanPhone10,
-          senderName: parentMatch?.parentName || callerName || "Caller",
-          senderType: isRegisteredParent ? "PARENT" : "VISITOR",
-          kind: "MAIN_MENU",
-          isRegisteredParent,
-          parentMatch,
-          extra: { skipMainBanner: true },
-          incomingTextForFollowup: `[Missed Call via ${source}]`,
-        });
-      } catch (pollErr) {
-        console.warn(`[Slot ${slotId}] Missed call poll attach warning:`, pollErr?.message || pollErr);
-      }
-    }
     return { sent: true, phone10: cleanPhone10, targetJid, isRegisteredParent };
   } catch (err) {
     console.warn(`[Slot ${slotId}] Missed call auto-reply error (${targetIdentityKey}):`, err?.message || err);
@@ -12003,7 +10915,6 @@ async function startWhatsAppSlot(slotId) {
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
       keepAliveIntervalMs: 25000,
-      getMessage: async (key) => getStoredPollMessageForBaileys(key),
     });
 
     st.sock = sock;
@@ -12101,7 +11012,6 @@ async function startWhatsAppSlot(slotId) {
     sock.ev.on("messages.update", (updates) => {
       if (st.sock !== sock) return;
       handleBaileysMessageStatusUpdates(slotId, updates);
-      void handleIncomingBaileysPollUpdates(slotId, sock, updates);
     });
 
     sock.ev.on("call", async (calls) => {
@@ -12277,12 +11187,6 @@ async function startWhatsAppSlot(slotId) {
             chatJid.endsWith("@newsletter") ||
             chatJid.endsWith("@broadcast")
           ) {
-            continue;
-          }
-
-          // Intercept Poll Vote Updates cleanly so they trigger Poll actions and never fall into non-text/human-pause traps
-          if (msg?.message?.pollUpdateMessage) {
-            await handleRawPollUpdateMessageFromUpsert(slotId, sock, msg);
             continue;
           }
 
@@ -12541,18 +11445,20 @@ async function startWhatsAppSlot(slotId) {
             continue;
           }
 
+          const senderLidNorm = String(chatJid).endsWith("@lid") ? normalizeLidJid(chatJid) : "";
+          const isBotSlotLid = Boolean(senderLidNorm && getAllBotSlotLidSet().has(senderLidNorm));
           const isStaffOrBotPeer = Boolean(
-            senderPhone10 &&
-              (getStaffSet().has(senderPhone10) || getAllBotSlotPhonesSet().has(senderPhone10))
+            isBotSlotLid || (senderPhone10 && getAllStaffAndSlotPhonesSet().has(senderPhone10))
           );
-          if (isStaffOrBotPeer && liveConfig.enableStaffAssistant !== true) {
+          if (isStaffOrBotPeer) {
             const cmdTrim = String(incomingText || "").trim();
-            const isExplicitAdminSysCmd =
-              /^(?:#(?:routine|class|drive|busy|free|available|status|on|off|pause|resume)\b|(?:confirm|approve|reject)\s+\d+)/i.test(
-                cmdTrim
-              );
-            if (!isExplicitAdminSysCmd) {
-              recordDebugEvent(slotId, "IGNORED_STAFF_CHAT", { phone: senderPhone10 });
+            const isExplicitTicketConfirm =
+              /^(?:confirm|approve|reject)\s+\d{3,6}\b/i.test(cmdTrim) &&
+              pendingStaffConfirmations.size > 0;
+            if (!isExplicitTicketConfirm) {
+              recordDebugEvent(slotId, isBotSlotLid ? "IGNORED_BOT_SLOT_LID" : "IGNORED_STAFF_CHAT", {
+                phone: senderPhone10 || senderLidNorm,
+              });
               continue;
             }
           }
@@ -12560,16 +11466,8 @@ async function startWhatsAppSlot(slotId) {
           const resolvedCtx = resolveParentContext(chatKey, senderPhone10);
           let parentMatch = resolvedCtx.parentMatch;
           let isRegisteredParent = resolvedCtx.isRegisteredParent;
-          const isWhitelistedStaff = Boolean(
-            liveConfig.enableStaffAssistant === true &&
-              senderPhone10 &&
-              getStaffSet().has(senderPhone10)
-          );
-          let senderType = isWhitelistedStaff
-            ? "STAFF"
-            : isRegisteredParent
-            ? "PARENT"
-            : "VISITOR";
+          const isWhitelistedStaff = false;
+          let senderType = isRegisteredParent ? "PARENT" : "VISITOR";
 
           const isAdminPersonalAssistantSlot =
             Number(slotId) === getAdminSlotId() && liveConfig.adminPersonalAssistantEnabled !== false;
@@ -13284,7 +12182,7 @@ async function startWhatsAppSlot(slotId) {
             await sendWelcomePdfAndTrack(verifiedBannerPrefix);
             if (sendFollowupMenu) {
               await new Promise((r) => setTimeout(r, 1400));
-              await sendInteractivePollMenu({
+              await sendClassicMainMenu({
                 sock,
                 slotId,
                 chatJid,
@@ -13293,12 +12191,11 @@ async function startWhatsAppSlot(slotId) {
                 senderPhone10,
                 senderName: parentMatch?.parentName || senderName,
                 senderType,
-                kind: "MAIN_MENU",
                 isRegisteredParent,
                 parentMatch,
                 incomingTextForFollowup: incomingText || "[Welcome Greeting]",
               });
-              recordChatHistoryTurn(chatKey, incomingText, `Sent Welcome Letter 2027 PDF + Interactive Quick Poll Menu`);
+              recordChatHistoryTurn(chatKey, incomingText, `Sent Welcome Letter 2027 PDF + Classic Main Menu`);
               recordChatLog({
                 slotId,
                 phone: senderPhone10,
@@ -13306,7 +12203,7 @@ async function startWhatsAppSlot(slotId) {
                 senderType,
                 queryType: "WELCOME_PDF_AND_MENU",
                 incomingText,
-                replyPreview: "Sent Welcome Letter 2027 PDF + Quick Poll Menu (Next Message)",
+                replyPreview: "Sent Welcome Letter 2027 PDF + Classic Main Menu (Next Message)",
               });
             } else {
               recordChatHistoryTurn(chatKey, incomingText, "Sent Welcome Letter 2027 PDF (English & Hindi)");
@@ -13320,6 +12217,40 @@ async function startWhatsAppSlot(slotId) {
                 replyPreview: "Sent Welcome Letter 2027 PDF (English & Hindi)",
               });
             }
+            continue;
+          }
+
+          // Rule 8c: Opening Date Coded Notice Guard — jab tak Opening/Classes Start Date set & active na ho,
+          // pure opening-date sawal par AI call kiye bina fixed coded "Abhi final nahi hui" sandesh bhejein.
+          // Mixed sawal (jaise "Class 2 ki fee aur school kab khulega?") aage fee/data engine + safe opening note me handle honge.
+          const hasOtherTopicInOpeningMsg =
+            /\b(fee|fees|feee|fess|phis|dues?|baki|bakaya|rasid|raseed|receipt|slip|admission\s*fee|bus|van|route|timetable|time\s*table|homework|attendance|result|marksheet|admit\s*card|id\s*card|teacher|leave|chhutti\s*chahiye)\b/i.test(
+              String(effectiveIncomingText || "").toLowerCase()
+            ) || Boolean(matchFeeChartRow(effectiveIncomingText, false));
+          if (
+            !isWhitelistedStaff &&
+            !isOpeningScheduleFinalized() &&
+            effectiveIncomingText &&
+            isOpeningOrClassesStartQuestion(effectiveIncomingText) &&
+            !hasOtherTopicInOpeningMsg
+          ) {
+            const fixedOpeningNotice = verifiedBannerPrefix + formatSchoolOpeningReply();
+            await sendAndTrack(fixedOpeningNotice);
+            recordChatHistoryTurn(chatKey, incomingText, fixedOpeningNotice);
+            recordDebugEvent(slotId, "OPENING_NOT_FINAL_NOTICE_SENT", {
+              senderType,
+              preview: effectiveIncomingText.slice(0, 60),
+            });
+            recordChatLog({
+              slotId,
+              phone: senderPhone10,
+              senderName: parentMatch?.parentName || senderName,
+              senderType,
+              queryType: "OPENING_NOT_FINAL_NOTICE",
+              incomingText,
+              replyPreview: fixedOpeningNotice,
+              needsFollowup: false,
+            });
             continue;
           }
 
@@ -13360,15 +12291,10 @@ async function startWhatsAppSlot(slotId) {
               ((liveConfig.welcomeLetterOnFirstAnyMsg !== false && !hasSentWelcomeV2) ||
                 !lastWelcomePdfAt ||
                 nowMs - lastWelcomePdfAt > 30 * 24 * 60 * 60 * 1000);
-            const hasReceivedPollMenuBefore = Array.from(sentPollMenuStore.values()).some(
-              (p) => p && p.chatKey === chatKey
-            );
-            const needsFirstPollAfterUpgrade =
-              liveConfig.pollMenuEnabled === true && !hasReceivedPollMenuBefore;
             if (
               shouldSendIntro ||
               isExplicitMenuCommand(effectiveIncomingText) ||
-              (liveConfig.autoMenuOnHi && (canSendAutoMenuIn24h || needsFirstPollAfterUpgrade))
+              (liveConfig.autoMenuOnHi && canSendAutoMenuIn24h)
             ) {
               chatMenuActiveAt.set(chatKey, nowMs);
               lastAutoMenuSentAt.set(chatKey, nowMs);
@@ -13382,7 +12308,7 @@ async function startWhatsAppSlot(slotId) {
                 await sendWelcomePdfAndTrack(verifiedBannerPrefix);
                 await new Promise((r) => setTimeout(r, 1400));
               }
-              await sendInteractivePollMenu({
+              await sendClassicMainMenu({
                 sock,
                 slotId,
                 chatJid,
@@ -13391,13 +12317,12 @@ async function startWhatsAppSlot(slotId) {
                 senderPhone10,
                 senderName: parentMatch?.parentName || senderName,
                 senderType,
-                kind: "MAIN_MENU",
                 isRegisteredParent,
                 parentMatch,
                 bannerPrefix: shouldSendIntro ? "" : verifiedBannerPrefix,
                 incomingTextForFollowup: incomingText || "[Menu Request]",
               });
-              recordChatHistoryTurn(chatKey, incomingText, shouldSendIntro ? "Sent First-Time Welcome PDF + Interactive Poll Menu" : "Sent Interactive Poll Main Menu");
+              recordChatHistoryTurn(chatKey, incomingText, shouldSendIntro ? "Sent First-Time Welcome PDF + Classic Main Menu" : "Sent Classic Main Menu");
               recordChatLog({
                 slotId,
                 phone: senderPhone10,
@@ -13405,7 +12330,7 @@ async function startWhatsAppSlot(slotId) {
                 senderType,
                 queryType: shouldSendIntro ? "INTRO_AND_MENU" : "MENU",
                 incomingText,
-                replyPreview: shouldSendIntro ? "Sent First-Time Welcome PDF + Poll Menu" : "Sent Interactive Poll Menu",
+                replyPreview: shouldSendIntro ? "Sent First-Time Welcome PDF + Classic Menu" : "Sent Classic Main Menu",
               });
               continue;
             }
@@ -13438,7 +12363,7 @@ async function startWhatsAppSlot(slotId) {
               await sendWelcomePdfAndTrack("");
               await new Promise((r) => setTimeout(r, 1400));
             }
-            await sendInteractivePollMenu({
+            await sendClassicMainMenu({
               sock,
               slotId,
               chatJid,
@@ -13447,12 +12372,11 @@ async function startWhatsAppSlot(slotId) {
               senderPhone10,
               senderName: senderName || "Visitor",
               senderType,
-              kind: "MAIN_MENU",
               isRegisteredParent,
               parentMatch,
               incomingTextForFollowup: incomingText || "[Auto Menu]",
             });
-            recordChatHistoryTurn(chatKey, incomingText, shouldSendIntro ? "Sent First-Time Welcome PDF + Initial Poll Menu" : "Sent Initial Poll Main Menu");
+            recordChatHistoryTurn(chatKey, incomingText, shouldSendIntro ? "Sent First-Time Welcome PDF + Classic Main Menu" : "Sent Classic Main Menu");
             recordChatLog({
               slotId,
               phone: senderPhone10,
@@ -13460,7 +12384,7 @@ async function startWhatsAppSlot(slotId) {
               senderType,
               queryType: shouldSendIntro ? "INTRO_AND_MENU_24H" : "MENU_24H",
               incomingText,
-              replyPreview: shouldSendIntro ? "Sent First-Time Welcome PDF + Initial Poll Menu" : "Sent Initial Poll Main Menu",
+              replyPreview: shouldSendIntro ? "Sent First-Time Welcome PDF + Classic Main Menu" : "Sent Classic Main Menu",
             });
             continue;
           } else if (
@@ -13659,9 +12583,9 @@ async function startWhatsAppSlot(slotId) {
               } else if (/(bus|van|transport|gaadi|stop|route)/i.test(qLower) && !/(fee|admission|discount)/i.test(qLower)) {
                 zeroCallReply = formatBusRoutesQueryReply(effectiveIncomingText, chatKey);
                 zeroCallTag = "BUS_ZERO";
-              } else if (/(kab\s*khulega|school\s*kab\s*open|reopen|opening\s*date|school\s*opening|session\s*start|class\s*kab\s*se\s*shuru|padhai\s*kab|classes?\s*start|school\s*kab\s*chalu)/i.test(qLower)) {
+              } else if (isOpeningOrClassesStartQuestion(qLower)) {
                 zeroCallReply = formatSchoolOpeningReply();
-                zeroCallTag = "OPENING_ZERO";
+                zeroCallTag = isOpeningScheduleFinalized() ? "OPENING_ZERO" : "OPENING_NOT_FINAL_NOTICE";
               } else if (/(notice|holiday|chhutti\s*hai|chutti\s*hai|kab\s*band)/i.test(qLower)) {
                 zeroCallReply = formatHolidaysAndNoticesReply();
                 zeroCallTag = "NOTICE_ZERO";
@@ -14390,7 +13314,7 @@ app.get("/", (_req, res) => {
   res.json({
     ok: true,
     service: `SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (Baileys v7 + Voice + Vision OCR + Safe 24h Follow-Up)`,
-    version: "3.5.2",
+    version: "3.5.5",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -14401,8 +13325,7 @@ app.get("/", (_req, res) => {
     enabled: liveConfig.enabled,
     replyMode: liveConfig.replyMode,
     autoMenuOnHi: liveConfig.autoMenuOnHi,
-    pollMenuEnabled: liveConfig.pollMenuEnabled,
-    activePollCount: sentPollMenuStore.size,
+    menuStyle: "CLASSIC_TEXT",
     voiceNoteEnabled: liveConfig.voiceNoteEnabled,
     leadCaptureEnabled: liveConfig.leadCaptureEnabled,
     enableAiActions: liveConfig.enableAiActions,
@@ -14492,7 +13415,7 @@ app.get("/api/debug", (req, res) => {
   const geminiStatus = buildGeminiStatusPayload();
   res.json({
     ok: true,
-    version: "3.5.2",
+    version: "3.5.5",
     maxSlots: MAX_SLOTS,
     hasGeminiKey: geminiClients.length > 0,
     geminiKeyCount: geminiClients.length,
@@ -14501,7 +13424,7 @@ app.get("/api/debug", (req, res) => {
     workingModel: workingGeminiModel || GEMINI_MODEL,
     replyMode: liveConfig.replyMode,
     autoMenuOnHi: liveConfig.autoMenuOnHi,
-    pollMenuEnabled: liveConfig.pollMenuEnabled,
+    menuStyle: "CLASSIC_TEXT",
     enableAiActions: liveConfig.enableAiActions,
     autoFollowup24hEnabled: liveConfig.autoFollowup24hEnabled,
     autoLastChanceRemindersEnabled: liveConfig.autoLastChanceRemindersEnabled,
@@ -14555,74 +13478,6 @@ app.post("/api/missed-call", async (req, res) => {
   return res.json({ ok: Boolean(outcome?.sent), ...outcome });
 });
 
-app.post("/api/test-poll-menu", async (req, res) => {
-  if (!checkPin(req, res)) return;
-  const phone10 = normalizePhone10(req.body?.phone || req.query?.phone || "");
-  if (!phone10 || phone10.length !== 10) {
-    return res.status(400).json({ ok: false, error: "Valid 10-digit WhatsApp phone number required" });
-  }
-  const reqSlotId = Number(req.body?.slotId || 0);
-  const conn = getPreferredConnectedSock(reqSlotId || 1);
-  if (!conn?.sock) {
-    return res.status(503).json({ ok: false, error: "No connected WhatsApp slot available" });
-  }
-  let targetJid = `91${phone10}@s.whatsapp.net`;
-  if (typeof conn.sock?.onWhatsApp === "function") {
-    try {
-      const checkRes = await conn.sock.onWhatsApp(`91${phone10}`);
-      const firstHit = Array.isArray(checkRes) ? checkRes[0] : null;
-      if (firstHit?.exists === false) {
-        return res.status(400).json({ ok: false, error: "Number WhatsApp par registered nahi dikh raha" });
-      }
-      if (firstHit?.jid) targetJid = firstHit.jid;
-    } catch {}
-  }
-  const chatKey = `${conn.slotId}:pn:${phone10}`;
-  const { parentMatch, isRegisteredParent } = resolveParentContext(chatKey, phone10);
-  const outcome = await sendInteractivePollMenu({
-    sock: conn.sock,
-    slotId: conn.slotId,
-    chatJid: targetJid,
-    replyJid: targetJid,
-    chatKey,
-    senderPhone10: phone10,
-    senderName: parentMatch?.parentName || "Test User",
-    senderType: isRegisteredParent ? "PARENT" : "VISITOR",
-    kind: "MAIN_MENU",
-    isRegisteredParent,
-    parentMatch,
-    incomingTextForFollowup: "[Dashboard Test Poll]",
-  });
-  return res.json({
-    ok: outcome?.mode === "POLL",
-    mode: outcome?.mode || "UNKNOWN",
-    slotId: conn.slotId,
-    targetJid,
-    pollMenuEnabled: liveConfig.pollMenuEnabled === true,
-    version: "3.5.2",
-  });
-});
-
-function buildSlotPublicState(id) {
-  const st = slotStates[id];
-  return {
-    slotId: id,
-    enabled: liveConfig.slots[id]?.enabled !== false,
-    label: liveConfig.slots[id]?.label || `Number ${id}`,
-    status: st.status,
-    connectedPhone: st.connectedPhone || "",
-    connectedName: st.connectedName || "",
-    qrDataUrl: st.qrDataUrl || "",
-    qrString: st.qrString || "",
-    pairingCode: st.pairingCode || "",
-    pairingPhone: st.pairingPhone || "",
-    lastError: st.lastError || "",
-    lastStatusCode: st.lastStatusCode,
-    repliedCount: st.repliedCount || 0,
-    voiceCount: st.voiceCount || 0,
-  };
-}
-
 app.get("/api/qr-state", (req, res) => {
   if (!checkPin(req, res)) return;
   const slotsPublic = {};
@@ -14631,11 +13486,10 @@ app.get("/api/qr-state", (req, res) => {
   }
   res.json({
     ok: true,
-    version: "3.5.2",
+    version: "3.5.5",
     maxSlots: MAX_SLOTS,
     replyMode: liveConfig.replyMode,
-    pollMenuEnabled: liveConfig.pollMenuEnabled === true,
-    activePollCount: sentPollMenuStore.size,
+    menuStyle: "CLASSIC_TEXT",
     sirStatusMode: liveConfig.sirLiveStatus?.mode || "AUTO",
     parentsCount: Object.keys(parentDirectory).length,
     studentsIndexed: studentSearchIndex.length,
@@ -14974,7 +13828,7 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.2)</title>
+  <title>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.5)</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;background:#020617;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:16px}
@@ -15010,10 +13864,8 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
 </head>
 <body>
   <div class="wrap">
-    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.2 — Classic 1–5 Menu + English→Hindi + Silent Staff)</h1>
-    <div class="meta" id="top-meta">Version: <b>v3.5.2</b> · Menu: <b>${
-      liveConfig.pollMenuEnabled === true ? "Poll ON" : "Classic 1–5 Text ✓"
-    }</b> · Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
+    <h1>SCHOOL+ Up to ${MAX_SLOTS}-Number WhatsApp AI Bot (v3.5.5 — Classic 1–5 Menu + Staff/5-Slot AI Silent)</h1>
+    <div class="meta" id="top-meta">Version: <b>v3.5.5</b> · Menu: <b>Classic 1–5 Text ✓</b> · Staff AI: <b>OFF (Silent ✓)</b> · Mode: <b>${escapeHtml(liveConfig.replyMode)}</b> · Parents: <b>${
     Object.keys(parentDirectory).length
   }</b> · Leads: <b>${cachedLeads.length}</b> · Logs: <b>${cachedChatLogs.length}</b> · Outbox Pending: <b>${
     (cachedOutboxDoc?.items || []).filter((i) => i.status === "PENDING").length
@@ -15118,8 +13970,8 @@ function renderQrPageHtml(onlySlot = null, pinQuery = "") {
           var meta = document.getElementById("top-meta");
           if (meta) {
             meta.innerHTML =
-              "Version: <b>v" + esc(data.version || "3.5.2") +
-              "</b> · Menu: <b>" + (data.pollMenuEnabled === true ? "Poll ON" : "Classic 1–5 Text ✓") +
+              "Version: <b>v" + esc(data.version || "3.5.5") +
+              "</b> · Menu: <b>Classic 1–5 Text ✓" +
               "</b> · Mode: <b>" + esc(data.replyMode) +
               "</b> · Parents: <b>" + data.parentsCount +
               "</b> · Leads: <b>" + data.leadsCount +
@@ -15279,7 +14131,7 @@ app.get("/qr/:slotId", (req, res) => {
 
 // ── BOOTSTRAP ─────────────────────────────────────────────────────────────────
 app.listen(PORT, async () => {
-  console.log(`[Bot v3.5.2] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
+  console.log(`[Bot v3.5.5] Server started on port ${PORT} (Max Slots: ${MAX_SLOTS}, Gemini Keys: ${geminiClients.length}, Mode: SEQUENTIAL_STICKY)`);
   await refreshSchoolConfigFromSupabase();
   void flushGeminiStatsToSupabase();
   setInterval(() => void refreshSchoolConfigFromSupabase(), 45 * 1000);
